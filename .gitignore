@@ -1,0 +1,26 @@
+# Local Android builds
+.gradle/
+build/
+**/build/
+local.properties
+.idea/
+*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Local delivery, tooling and session data
+/artifacts/
+/.tools/
+/.publish/
+/.memsearch/
+/.memsearch.toml
+/.dsh/
+.env
+.env.*
+*.log
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
