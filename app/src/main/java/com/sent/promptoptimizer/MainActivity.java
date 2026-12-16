@@ -594,15 +594,22 @@ public final class MainActivity extends Activity {
             openApiSettings();
             return;
         }
-        String[] modes = {"●  离线模式 — 使用内置模板，不发送请求",
-            "●  在线 AI — 将原始输入发送到已配置的模型"};
-        int selected = apiConfig.isOnlineEnabled() ? 1 : 0;
+        List<ApiProfile> profiles = apiConfig.listProfiles();
+        String[] modes = new String[profiles.size() + 1];
+        modes[0] = "●  离线模式 — 使用内置模板";
+        int selected = 0;
+        for (int i = 0; i < profiles.size(); i++) {
+            ApiProfile profile = profiles.get(i);
+            modes[i + 1] = "●  " + (profile.getName().isEmpty() ? profile.getModel() : profile.getName());
+            if (apiConfig.isOnlineEnabled() && profile.getId().equals(apiConfig.getActiveProfileId())) selected = i + 1;
+        }
         new AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
             .setTitle("选择优化方式")
             .setSingleChoiceItems(modes, selected, (dialog, which) -> {
-                apiConfig.setOnlineEnabled(which == 1);
+                if (which > 0) apiConfig.selectProfile(profiles.get(which - 1).getId());
+                apiConfig.setOnlineEnabled(which > 0);
                 refreshModeButton();
-                Toast.makeText(this, which == 1 ? "在线 AI 已启用" : "已切换到离线模式", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, which > 0 ? "已切换到 " + profiles.get(which - 1).getName() : "已切换到离线模式", Toast.LENGTH_SHORT).show();
                 dialog.dismiss();
             })
             .setNeutralButton("API 设置", (dialog, which) -> openApiSettings())
@@ -614,7 +621,7 @@ public final class MainActivity extends Activity {
         if (modeButton == null || apiConfig == null) return;
         boolean online = apiConfig.isOnlineEnabled();
         if (privacyNotice != null) privacyNotice.setText(online
-            ? "↗  在线 AI：输入将发送到已配置的模型服务"
+            ? "↗  当前模型：" + apiConfig.readProfile().getModel()
             : "✳   离线处理，内容仅保存在此设备");
         modeButton.setText(online ? "● AI 在线" : "● AI 离线");
         modeButton.setTextColor(online ? LIME : MUTED);

@@ -79,15 +79,16 @@ public final class OpenAiCompatibleClient {
     }
 
     private static final class SseParser {
-        private final boolean responses;
+        private final String protocol;
         private final StringBuilder eventData = new StringBuilder();
         private final StringBuilder answer = new StringBuilder();
         private boolean hasData;
         private boolean completed;
         private String eventType = "";
         private String fallbackText = "";
+        private String anthropicStopReason = "";
 
-        SseParser(boolean responses) { this.responses = responses; }
+        SseParser(String protocol) { this.protocol = protocol; }
 
         void acceptLine(String line) throws IOException {
             if (line.isEmpty()) {
@@ -114,9 +115,16 @@ public final class OpenAiCompatibleClient {
             if (!completed) throw new ProtocolIOException("流式响应在完成标记前中断，请重试。");
             String text = answer.length() > 0 ? answer.toString().trim() : fallbackText.trim();
             if (text.isEmpty()) {
-                throw new ProtocolIOException(responses
-                    ? "Responses 流没有返回文本内容，请确认模型支持文本输出。"
-                    : "流式 API 没有返回答案，请检查模型名称和接口兼容性。");
+                if (ApiProfile.PROTOCOL_RESPONSES.equals(protocol)) {
+                    throw new ProtocolIOException("Responses 流没有返回文本内容，请确认模型支持文本输出。");
+                }
+                if (ApiProfile.PROTOCOL_ANTHROPIC_MESSAGES.equals(protocol)) {
+                    throw new ProtocolIOException("Anthropic Messages 流没有返回文本内容，请确认模型支持文本输出。");
+                }
+                if (ApiProfile.PROTOCOL_GEMINI.equals(protocol)) {
+                    throw new ProtocolIOException("Gemini 流没有返回非思考文本内容，请确认模型支持文本输出。");
+                }
+                throw new ProtocolIOException("流式 API 没有返回答案，请检查模型名称和接口兼容性。");
             }
             return text;
         }
@@ -133,7 +141,7 @@ public final class OpenAiCompatibleClient {
             hasData = false;
             if (completed) return;
             if ("[DONE]".equals(data.trim())) {
-                if (!responses) completed = true;
+                if (ApiProfile.PROTOCOL_CHAT_COMPLETIONS.equals(protocol)) completed = true;
                 return;
             }
             final JSONObject root;
@@ -142,8 +150,68 @@ public final class OpenAiCompatibleClient {
             } catch (JSONException exception) {
                 throw new ProtocolIOException("API 流返回了无效的事件数据。");
             }
-            if (responses) processResponseEvent(type, root);
+            if (ApiProfile.PROTOCOL_RESPONSES.equals(protocol)) processResponseEvent(type, root);
+            else if (ApiProfile.PROTOCOL_ANTHROPIC_MESSAGES.equals(protocol)) processAnthropicEvent(type, root);
+            else if (ApiProfile.PROTOCOL_GEMINI.equals(protocol)) processGeminiEvent(type, root);
             else processCompletionEvent(type, root);
+        }
+
+        private void processAnthropicEvent(String eventName, JSONObject root) throws IOException {
+            String type = root.optString("type", eventName);
+            JSONObject error = root.optJSONObject("error");
+            if (error != null || "error".equals(type)) {
+                throw new ProtocolIOException("Anthropic Messages 接口返回错误："
+                    + providerErrorDetail(error, root, "请检查模型配置。"));
+            }
+            if ("content_block_start".equals(type)) {
+                JSONObject block = root.optJSONObject("content_block");
+                if (block != null && "text".equals(block.optString("type", ""))) {
+                    answer.append(block.optString("text", ""));
+                }
+            } else if ("content_block_delta".equals(type)) {
+                JSONObject delta = root.optJSONObject("delta");
+                if (delta != null && "text_delta".equals(delta.optString("type", ""))) {
+                    answer.append(delta.optString("text", ""));
+                }
+            } else if ("message_delta".equals(type)) {
+                JSONObject delta = root.optJSONObject("delta");
+                if (delta != null && delta.has("stop_reason") && !delta.isNull("stop_reason")) {
+                    anthropicStopReason = delta.optString("stop_reason", "");
+                    validateAnthropicStopReason(anthropicStopReason);
+                }
+            } else if ("message_stop".equals(type)) {
+                validateAnthropicStopReason(anthropicStopReason);
+                completed = true;
+            }
+        }
+
+        private void processGeminiEvent(String eventName, JSONObject root) throws IOException {
+            JSONObject error = root.optJSONObject("error");
+            if (error != null || "error".equals(eventName) || "error".equals(root.optString("type", ""))) {
+                throw new ProtocolIOException("Gemini 接口返回错误："
+                    + providerErrorDetail(error, root, "请检查模型配置。"));
+            }
+            JSONObject promptFeedback = root.optJSONObject("promptFeedback");
+            if (promptFeedback != null) {
+                String blocked = promptFeedback.optString("blockReason", "");
+                if (!blocked.isEmpty() && !"BLOCK_REASON_UNSPECIFIED".equals(blocked)) {
+                    throw new ProtocolIOException("Gemini 请求被拦截（" + safeDetail(blocked) + "）。");
+                }
+            }
+            JSONArray candidates = root.optJSONArray("candidates");
+            if (candidates == null || candidates.length() == 0) return;
+            JSONObject candidate = candidates.optJSONObject(0);
+            if (candidate == null) return;
+            answer.append(readGeminiText(candidate.optJSONObject("content")));
+            String finishReason = candidate.optString("finishReason", "");
+            if (finishReason.isEmpty() || "FINISH_REASON_UNSPECIFIED".equals(finishReason)) return;
+            if ("STOP".equals(finishReason)) {
+                completed = true;
+            } else if ("MAX_TOKENS".equals(finishReason)) {
+                throw new ProtocolIOException("Gemini 输出达到 maxOutputTokens 上限，结果可能不完整，请提高最大输出 tokens 后重试。");
+            } else {
+                throw new ProtocolIOException("Gemini 生成未正常完成（" + safeDetail(finishReason) + "）。");
+            }
         }
 
         private void processCompletionEvent(String type, JSONObject root) throws IOException {
@@ -244,10 +312,10 @@ public final class OpenAiCompatibleClient {
         String task = PromptOptimizer.normalize(original);
         if (task.isEmpty()) throw new IllegalArgumentException("先写下你想优化的内容。");
         String secret = validateSecret(token);
-        String payload = buildRequestBody(profile, buildSystemMessage(scenario, style), task);
+        String systemMessage = buildSystemMessage(scenario, style);
+        String payload = buildRequestBody(profile, systemMessage, task);
         try {
-            return redactSecret(executeGeneration(profile.getEndpointUrl(), secret, payload, call,
-                profile.usesResponsesProtocol()), secret);
+            return redactSecret(executeGeneration(profile, secret, payload, call), secret);
         } catch (IOException exception) {
             throw new IOException(redactSecret(exception.getMessage(), secret));
         }
@@ -256,7 +324,7 @@ public final class OpenAiCompatibleClient {
     /** Reads the provider's standard GET /models catalogue using the supplied profile URL and key. */
     public static List<String> fetchModels(ApiProfile profile, String token, Call call) throws IOException {
         String secret = validateSecret(token);
-        String response = execute("GET", profile.getModelsUrl(), secret, null, call);
+        String response = execute("GET", profile.getModelsUrl(), profile, secret, null, call);
         return parseModels(response);
     }
 
@@ -268,8 +336,8 @@ public final class OpenAiCompatibleClient {
         return secret;
     }
 
-    private static String execute(String method, String endpoint, String secret, String payload, Call call)
-        throws IOException {
+    private static String execute(String method, String endpoint, ApiProfile profile, String secret,
+                                  String payload, Call call) throws IOException {
         HttpURLConnection connection = null;
         int status;
         String response;
@@ -284,7 +352,7 @@ public final class OpenAiCompatibleClient {
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setRequestProperty("Accept", payload == null ? "application/json" : "text/event-stream");
-            if (!secret.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + secret);
+            setAuthHeaders(connection, profile, secret);
             if (payload != null) {
                 connection.setDoOutput(true);
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -321,8 +389,21 @@ public final class OpenAiCompatibleClient {
         return safe;
     }
 
-    private static String executeGeneration(String endpoint, String secret, String payload, Call call,
-                                             boolean responsesProtocol) throws IOException {
+    private static void setAuthHeaders(HttpURLConnection connection, ApiProfile profile, String secret) {
+        if (profile.usesAnthropicProtocol()) {
+            if (!secret.isEmpty()) connection.setRequestProperty("x-api-key", secret);
+            connection.setRequestProperty("anthropic-version", "2023-06-01");
+        } else if (profile.usesGeminiProtocol()) {
+            if (!secret.isEmpty()) connection.setRequestProperty("x-goog-api-key", secret);
+        } else if (!secret.isEmpty()) {
+            connection.setRequestProperty("Authorization", "Bearer " + secret);
+        }
+    }
+
+    private static String executeGeneration(ApiProfile profile, String secret, String payload, Call call)
+        throws IOException {
+        String endpoint = profile.getEndpointUrl();
+        String protocol = profile.getProtocol();
         HttpURLConnection connection = null;
         InputStream stream = null;
         int status;
@@ -339,7 +420,7 @@ public final class OpenAiCompatibleClient {
             connection.setUseCaches(false);
             connection.setRequestProperty("Accept", "text/event-stream, application/json");
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            if (!secret.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + secret);
+            setAuthHeaders(connection, profile, secret);
             byte[] request = payload.getBytes(StandardCharsets.UTF_8);
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(request.length);
@@ -382,7 +463,7 @@ public final class OpenAiCompatibleClient {
         }
 
         try {
-            String result = readGenerationResponse(stream, connection.getContentType(), responsesProtocol, call);
+            String result = readGenerationResponse(stream, connection.getContentType(), protocol, call);
             if (call.isCancelled()) throw new IOException("请求已取消。");
             return result;
         } catch (java.net.SocketTimeoutException exception) {
@@ -405,15 +486,18 @@ public final class OpenAiCompatibleClient {
     }
 
     private static String readGenerationResponse(InputStream stream, String contentType,
-                                                boolean responsesProtocol, Call call) throws IOException {
+                                                 String protocol, Call call) throws IOException {
         if (stream == null) throw new ProtocolIOException("模型接口没有返回响应内容。");
         BufferedInputStream buffered = new BufferedInputStream(stream, 4096);
         if (looksLikeSse(contentType, buffered, call)) {
-            return readSseStream(buffered, responsesProtocol, call);
+            return readSseStream(buffered, protocol, call);
         }
         String body = readBoundedRetrying(buffered, MAX_RESPONSE_BYTES, call);
         try {
-            return responsesProtocol ? parseResponseStream(body) : parseCompletionStream(body);
+            if (ApiProfile.PROTOCOL_RESPONSES.equals(protocol)) return parseResponseStream(body);
+            if (ApiProfile.PROTOCOL_ANTHROPIC_MESSAGES.equals(protocol)) return parseAnthropicStream(body);
+            if (ApiProfile.PROTOCOL_GEMINI.equals(protocol)) return parseGeminiStream(body);
+            return parseCompletionStream(body);
         } catch (IOException exception) {
             throw new ProtocolIOException(exception.getMessage());
         }
@@ -461,8 +545,8 @@ public final class OpenAiCompatibleClient {
         return first == ':' || first == 'd' || first == 'e' || first == 'i' || first == 'r';
     }
 
-    private static String readSseStream(InputStream stream, boolean responsesProtocol, Call call) throws IOException {
-        SseParser parser = new SseParser(responsesProtocol);
+    private static String readSseStream(InputStream stream, String protocol, Call call) throws IOException {
+        SseParser parser = new SseParser(protocol);
         long started = System.nanoTime();
         try (InputStream in = stream) {
             SseLineReader reader = new SseLineReader(in, MAX_RESPONSE_BYTES);
@@ -496,13 +580,73 @@ public final class OpenAiCompatibleClient {
         return value.replace(secret, "[隐藏]");
     }
     public static String buildRequestBody(ApiProfile profile, String systemMessage, String userMessage) {
+        validateInputBudget(profile, systemMessage, userMessage);
         try {
-            if (profile.usesResponsesProtocol()) {
+            if (profile.usesAnthropicProtocol()) {
+                JSONArray messages = new JSONArray().put(new JSONObject()
+                    .put("role", "user").put("content", userMessage));
+                JSONObject body = new JSONObject()
+                    .put("model", profile.getModel())
+                    .put("system", systemMessage)
+                    .put("messages", messages)
+                    .put("max_tokens", profile.getMaxTokens())
+                    .put("stream", true);
+                if (ApiProfile.THINKING_AUTO.equals(profile.getThinkingStrength())) {
+                    body.put("temperature", profile.getTemperature());
+                } else if (usesAnthropicAdaptiveThinking(profile.getModel())) {
+                    // Sonnet/Opus 4.6+ use adaptive thinking; budget_tokens is invalid on 4.7+.
+                    // https://platform.claude.com/docs/en/build-with-claude/thinking
+                    body.put("thinking", new JSONObject().put("type", "adaptive"));
+                    body.put("output_config", new JSONObject().put("effort", profile.getThinkingStrength()));
+                } else {
+                    int budget = thinkingTokenBudget(profile.getThinkingStrength());
+                    validateThinkingOutputBudget("Anthropic", budget, profile.getMaxTokens());
+                    // Legacy 3.7/4.x models use manual extended thinking, not adaptive/effort.
+                    body.put("thinking", new JSONObject().put("type", "enabled").put("budget_tokens", budget));
+                }
+                return body.toString();
+            }
+            if (profile.usesGeminiProtocol()) {
+                JSONArray parts = new JSONArray().put(new JSONObject().put("text", userMessage));
+                JSONArray contents = new JSONArray().put(new JSONObject()
+                    .put("role", "user").put("parts", parts));
+                JSONObject generationConfig = new JSONObject()
+                    .put("maxOutputTokens", profile.getMaxTokens())
+                    .put("temperature", profile.getTemperature());
+                String thinking = profile.getThinkingStrength();
+                if (!ApiProfile.THINKING_AUTO.equals(thinking)) {
+                    String model = normalizedGeminiModel(profile.getModel());
+                    JSONObject thinkingConfig = new JSONObject();
+                    if (usesGemini3ThinkingLevel(model)) {
+                        thinkingConfig.put("thinkingLevel", geminiThinkingLevel(model, thinking));
+                    } else if (usesGemini25ThinkingBudget(model)) {
+                        int budget = thinkingTokenBudget(thinking);
+                        validateThinkingOutputBudget("Gemini", budget, profile.getMaxTokens());
+                        thinkingConfig.put("thinkingBudget", budget);
+                    } else {
+                        throw new IllegalArgumentException("当前 Gemini 模型的思考参数兼容性尚未确认，请选择 auto；"
+                            + "明确思考强度仅适配 Gemini 2.5、3 Pro、3 Flash 和 3.1 文本模型。");
+                    }
+                    generationConfig.put("thinkingConfig", thinkingConfig);
+                }
                 return new JSONObject()
+                    .put("systemInstruction", new JSONObject().put("parts",
+                        new JSONArray().put(new JSONObject().put("text", systemMessage))))
+                    .put("contents", contents)
+                    .put("generationConfig", generationConfig)
+                    .toString();
+            }
+            if (profile.usesResponsesProtocol()) {
+                JSONObject body = new JSONObject()
                     .put("model", profile.getModel())
                     .put("instructions", systemMessage)
-                    .put("input", userMessage)
-                    .put("temperature", profile.getTemperature())
+                    .put("input", userMessage);
+                if (ApiProfile.THINKING_AUTO.equals(profile.getThinkingStrength())) {
+                    body.put("temperature", profile.getTemperature());
+                } else {
+                    body.put("reasoning", new JSONObject().put("effort", profile.getThinkingStrength()));
+                }
+                return body
                     .put("max_output_tokens", profile.getMaxTokens())
                     .put("stream", true)
                     .toString();
@@ -510,16 +654,125 @@ public final class OpenAiCompatibleClient {
             JSONArray messages = new JSONArray();
             messages.put(new JSONObject().put("role", "system").put("content", systemMessage));
             messages.put(new JSONObject().put("role", "user").put("content", userMessage));
-            return new JSONObject()
-                .put("model", profile.getModel())
-                .put("temperature", profile.getTemperature())
-                .put("max_tokens", profile.getMaxTokens())
-                .put("stream", true)
-                .put("messages", messages)
-                .toString();
+            JSONObject body = new JSONObject().put("model", profile.getModel());
+            if (ApiProfile.THINKING_AUTO.equals(profile.getThinkingStrength())) {
+                // Preserve the legacy auto request shape for existing providers and profiles.
+                body.put("temperature", profile.getTemperature())
+                    .put("max_tokens", profile.getMaxTokens());
+            } else {
+                // Reasoning models accept max_completion_tokens and may reject temperature.
+                body.put("reasoning_effort", profile.getThinkingStrength())
+                    .put("max_completion_tokens", profile.getMaxTokens());
+            }
+            return body.put("stream", true).put("messages", messages).toString();
         } catch (JSONException exception) {
             throw new IllegalArgumentException("无法创建模型请求，请检查配置。");
         }
+    }
+
+    /** Rough local token estimate for the combined system and user prompt. */
+    public static int estimateInputTokens(String systemMessage, String userMessage) {
+        long estimated = estimateTextTokens(systemMessage) + estimateTextTokens(userMessage);
+        return (int) Math.min(Integer.MAX_VALUE, estimated);
+    }
+
+    private static void validateInputBudget(ApiProfile profile, String systemMessage, String userMessage) {
+        int estimated = estimateInputTokens(systemMessage, userMessage);
+        if (estimated > profile.getMaxInputTokens()) {
+            throw new IllegalArgumentException("输入内容估算约 " + estimated + " tokens，超过最大输入上下文 "
+                + profile.getMaxInputTokens() + " tokens；请缩短输入或提高最大输入上下文。");
+        }
+    }
+
+    private static long estimateTextTokens(String value) {
+        if (value == null || value.isEmpty()) return 0L;
+        long tokens = 0L;
+        int latinRun = 0;
+        for (int offset = 0; offset < value.length();) {
+            int codePoint = value.codePointAt(offset);
+            offset += Character.charCount(codePoint);
+            if (isCjkCodePoint(codePoint) || Character.getType(codePoint) == Character.OTHER_SYMBOL) {
+                if (latinRun > 0) {
+                    tokens += (latinRun + 3L) / 4L;
+                    latinRun = 0;
+                }
+                tokens++;
+            } else if (Character.isLetterOrDigit(codePoint)) {
+                latinRun++;
+            } else {
+                if (latinRun > 0) {
+                    tokens += (latinRun + 3L) / 4L;
+                    latinRun = 0;
+                }
+                if (!Character.isWhitespace(codePoint)) tokens++;
+            }
+        }
+        if (latinRun > 0) tokens += (latinRun + 3L) / 4L;
+        return tokens;
+    }
+
+    private static boolean isCjkCodePoint(int codePoint) {
+        return (codePoint >= 0x3400 && codePoint <= 0x4DBF)
+            || (codePoint >= 0x4E00 && codePoint <= 0x9FFF)
+            || (codePoint >= 0xF900 && codePoint <= 0xFAFF)
+            || (codePoint >= 0x3040 && codePoint <= 0x30FF)
+            || (codePoint >= 0xAC00 && codePoint <= 0xD7AF);
+    }
+
+    private static boolean usesAnthropicAdaptiveThinking(String model) {
+        String value = model.toLowerCase(java.util.Locale.ROOT);
+        java.util.regex.Matcher modern = java.util.regex.Pattern.compile(
+            "^claude-(?:sonnet|opus)-(\\d{1,3})(?:[-.](\\d{1,2}))?(?:-[a-z0-9-]+)?$").matcher(value);
+        if (modern.matches()) {
+            int major = Integer.parseInt(modern.group(1));
+            int minor = modern.group(2) == null ? 0 : Integer.parseInt(modern.group(2));
+            return major > 4 || (major == 4 && minor >= 6);
+        }
+        java.util.regex.Matcher legacyOrder = java.util.regex.Pattern.compile(
+            "^claude-(\\d{1,3})-(\\d{1,2})-(?:sonnet|opus)(?:-[a-z0-9-]+)?$").matcher(value);
+        if (!legacyOrder.matches()) return false;
+        int major = Integer.parseInt(legacyOrder.group(1));
+        int minor = Integer.parseInt(legacyOrder.group(2));
+        return major > 4 || (major == 4 && minor >= 6);
+    }
+
+    private static String normalizedGeminiModel(String model) {
+        String value = model.toLowerCase(java.util.Locale.ROOT);
+        return value.startsWith("models/") ? value.substring("models/".length()) : value;
+    }
+
+    private static boolean usesGemini3ThinkingLevel(String model) {
+        // Handle only known text-generation model IDs; unknown IDs receive an explicit compatibility error.
+        if (model.contains("-image") || model.contains("-audio") || model.contains("-live")) return false;
+        return model.matches("gemini-3(?:\\.0)?-(?:pro|flash)(?:-(?:preview|latest)(?:-[a-z0-9-]+)?|-\\d{3})?")
+            || model.matches("gemini-3\\.1-(?:pro|flash|flash-lite)(?:-(?:preview|latest)(?:-[a-z0-9-]+)?|-\\d{3})?");
+    }
+
+    private static boolean usesGemini25ThinkingBudget(String model) {
+        return model.matches("gemini-2\\.5-(?:pro|flash|flash-lite)(?:-(?:preview|latest)(?:-[0-9-]+)?|-\\d{2}-\\d{2}|-\\d{3})?");
+    }
+
+    private static String geminiThinkingLevel(String model, String thinking) {
+        // Gemini 3 Pro accepts LOW/HIGH; 3 Flash and 3.1 text models also accept MEDIUM.
+        // https://ai.google.dev/gemini-api/docs/generate-content/thinking
+        if (ApiProfile.THINKING_MEDIUM.equals(thinking)
+            && (model.startsWith("gemini-3-pro") || model.startsWith("gemini-3.0-pro"))) {
+            return "HIGH";
+        }
+        return thinking.toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private static void validateThinkingOutputBudget(String provider, int budget, int maxTokens) {
+        if (maxTokens <= budget) {
+            throw new IllegalArgumentException("最大输出 tokens（" + maxTokens + "）必须大于 "
+                + provider + " 思考预算（" + budget + "），请提高最大输出限制或降低思考强度。");
+        }
+    }
+
+    private static int thinkingTokenBudget(String thinking) {
+        if (ApiProfile.THINKING_LOW.equals(thinking)) return 1024;
+        if (ApiProfile.THINKING_MEDIUM.equals(thinking)) return 4096;
+        return 8192;
     }
 
     public static String buildSystemMessage(PromptOptimizer.Scenario scenario, PromptOptimizer.Style style) {
@@ -588,18 +841,99 @@ public final class OpenAiCompatibleClient {
         }
     }
 
+    public static String parseAnthropic(String response) throws IOException {
+        try {
+            JSONObject root = new JSONObject(response);
+            JSONObject error = root.optJSONObject("error");
+            if (error != null) {
+                throw new IOException("Anthropic Messages 接口返回错误："
+                    + providerErrorDetail(error, root, "请检查模型配置。"));
+            }
+            validateAnthropicStopReason(root.optString("stop_reason", ""));
+            JSONArray content = root.optJSONArray("content");
+            StringBuilder text = new StringBuilder();
+            if (content != null) {
+                for (int i = 0; i < content.length(); i++) {
+                    JSONObject block = content.optJSONObject(i);
+                    if (block == null || !"text".equals(block.optString("type", ""))) continue;
+                    String value = block.optString("text", "");
+                    if (!value.isEmpty()) {
+                        if (text.length() > 0) text.append('\n');
+                        text.append(value);
+                    }
+                }
+            }
+            if (text.length() == 0) throw new IOException("Anthropic Messages 未返回文本内容，请确认模型支持文本输出。");
+            return text.toString().trim();
+        } catch (JSONException exception) {
+            throw new IOException("API 返回的不是有效的 Anthropic Messages JSON。");
+        }
+    }
+
+    public static String parseGemini(String response) throws IOException {
+        try {
+            JSONObject root = new JSONObject(response);
+            JSONObject error = root.optJSONObject("error");
+            if (error != null) {
+                throw new IOException("Gemini 接口返回错误：" + providerErrorDetail(error, root, "请检查模型配置。"));
+            }
+            JSONObject promptFeedback = root.optJSONObject("promptFeedback");
+            if (promptFeedback != null) {
+                String blocked = promptFeedback.optString("blockReason", "");
+                if (!blocked.isEmpty() && !"BLOCK_REASON_UNSPECIFIED".equals(blocked)) {
+                    throw new IOException("Gemini 请求被拦截（" + safeDetail(blocked) + "）。");
+                }
+            }
+            JSONArray candidates = root.optJSONArray("candidates");
+            if (candidates == null || candidates.length() == 0) {
+                throw new IOException("Gemini 未返回候选文本，请检查模型名称和请求内容。");
+            }
+            JSONObject candidate = candidates.optJSONObject(0);
+            if (candidate == null) throw new IOException("Gemini 返回的候选格式不正确。");
+            String finishReason = candidate.optString("finishReason", "");
+            if (!"STOP".equals(finishReason)) {
+                if ("MAX_TOKENS".equals(finishReason)) {
+                    throw new IOException("Gemini 输出达到 maxOutputTokens 上限，结果可能不完整，请提高最大输出 tokens 后重试。");
+                }
+                if (finishReason.isEmpty() || "FINISH_REASON_UNSPECIFIED".equals(finishReason)) {
+                    throw new IOException("Gemini 响应缺少 STOP 完成标记。");
+                }
+                throw new IOException("Gemini 生成未正常完成（" + safeDetail(finishReason) + "）。");
+            }
+            String text = readGeminiText(candidate.optJSONObject("content")).trim();
+            if (text.isEmpty()) throw new IOException("Gemini 未返回非思考文本内容，请确认模型支持文本输出。");
+            return text;
+        } catch (JSONException exception) {
+            throw new IOException("API 返回的不是有效的 Gemini GenerateContent JSON。");
+        }
+    }
+
     /** Parses either a complete Chat Completions SSE stream or legacy JSON. */
     public static String parseCompletionStream(String response) throws IOException {
         String body = removeBom(response);
         if (!hasSseFraming(body)) return parseCompletion(body);
-        return parseSseBody(body, new SseParser(false));
+        return parseSseBody(body, new SseParser(ApiProfile.PROTOCOL_CHAT_COMPLETIONS));
     }
 
     /** Parses a complete OpenAI Responses SSE stream or a legacy JSON response. */
     public static String parseResponseStream(String response) throws IOException {
         String body = removeBom(response);
         if (!hasSseFraming(body)) return parseResponse(body);
-        return parseSseBody(body, new SseParser(true));
+        return parseSseBody(body, new SseParser(ApiProfile.PROTOCOL_RESPONSES));
+    }
+
+    /** Parses Anthropic Messages text_delta events, requiring message_stop, or a JSON response. */
+    public static String parseAnthropicStream(String response) throws IOException {
+        String body = removeBom(response);
+        if (!hasSseFraming(body)) return parseAnthropic(body);
+        return parseSseBody(body, new SseParser(ApiProfile.PROTOCOL_ANTHROPIC_MESSAGES));
+    }
+
+    /** Parses Gemini candidate text events, filtering thought parts and requiring finishReason STOP. */
+    public static String parseGeminiStream(String response) throws IOException {
+        String body = removeBom(response);
+        if (!hasSseFraming(body)) return parseGemini(body);
+        return parseSseBody(body, new SseParser(ApiProfile.PROTOCOL_GEMINI));
     }
 
     private static String parseSseBody(String body, SseParser parser) throws IOException {
@@ -698,6 +1032,55 @@ public final class OpenAiCompatibleClient {
             .replaceAll("[\\r\\n\\t]+", " ")
             .trim();
         return value.length() > 220 ? value.substring(0, 220) : value;
+    }
+
+    private static String providerErrorDetail(JSONObject error, JSONObject root, String fallback) {
+        if (error == null) {
+            return safeDetail(root == null ? fallback : root.optString("message", fallback));
+        }
+        String category = error.optString("type", error.optString("status", ""));
+        String code = error.has("code") ? error.optString("code", "") : "";
+        String message = error.optString("message", fallback);
+        StringBuilder detail = new StringBuilder();
+        if (!category.isEmpty()) detail.append(category);
+        if (!code.isEmpty() && !code.equals(category)) {
+            if (detail.length() > 0) detail.append("/");
+            detail.append(code);
+        }
+        if (!message.isEmpty()) {
+            if (detail.length() > 0) detail.append(": ");
+            detail.append(message);
+        }
+        return safeDetail(detail.length() == 0 ? fallback : detail.toString());
+    }
+
+    private static boolean isSuccessfulAnthropicStopReason(String stopReason) {
+        return "end_turn".equals(stopReason) || "stop_sequence".equals(stopReason);
+    }
+
+    private static void validateAnthropicStopReason(String stopReason) throws ProtocolIOException {
+        if (stopReason == null || stopReason.isEmpty()) {
+            throw new ProtocolIOException("Anthropic 消息缺少 end_turn 或 stop_sequence 正常结束原因，请重试。");
+        }
+        if ("max_tokens".equals(stopReason)) {
+            throw new ProtocolIOException("Anthropic 输出达到 max_tokens 上限，结果可能不完整，请提高最大输出 tokens 后重试。");
+        }
+        if (!isSuccessfulAnthropicStopReason(stopReason)) {
+            throw new ProtocolIOException("Anthropic 消息未正常结束（" + safeDetail(stopReason)
+                + "），工具调用、暂停或拒绝状态尚未产出最终答案。");
+        }
+    }
+
+    private static String readGeminiText(JSONObject content) {
+        JSONArray parts = content == null ? null : content.optJSONArray("parts");
+        if (parts == null) return "";
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < parts.length(); i++) {
+            JSONObject part = parts.optJSONObject(i);
+            if (part == null || part.optBoolean("thought", false)) continue;
+            text.append(part.optString("text", ""));
+        }
+        return text.toString();
     }
 
     private static String readTextContent(Object content) {

@@ -1,65 +1,130 @@
 package com.sent.promptoptimizer;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.util.Locale;
+import java.util.UUID;
 
-/** Non-secret connection settings for an OpenAI Chat Completions-compatible API. */
+/** Non-secret settings for a saved model connection. */
 public final class ApiProfile {
     public static final String PROVIDER_OPENAI = "OpenAI";
     public static final String PROVIDER_DEEPSEEK = "DeepSeek";
     public static final String PROVIDER_OPENROUTER = "OpenRouter";
     public static final String PROVIDER_OLLAMA = "Ollama / 本地模型";
+    public static final String PROVIDER_ANTHROPIC = "Anthropic";
+    public static final String PROVIDER_GEMINI = "Google Gemini";
     public static final String PROVIDER_CUSTOM = "自定义兼容 API";
+
     public static final String PROTOCOL_CHAT_COMPLETIONS = "OpenAI Chat Completions";
     public static final String PROTOCOL_RESPONSES = "OpenAI Responses";
+    public static final String PROTOCOL_ANTHROPIC_MESSAGES = "Anthropic Messages";
+    public static final String PROTOCOL_GEMINI = "Google Gemini GenerateContent";
 
+    public static final String THINKING_AUTO = "auto";
+    public static final String THINKING_LOW = "low";
+    public static final String THINKING_MEDIUM = "medium";
+    public static final String THINKING_HIGH = "high";
+    public static final int DEFAULT_MAX_INPUT_TOKENS = 128000;
+    public static final int DEFAULT_MAX_OUTPUT_TOKENS = 2048;
+
+    private final String id;
+    private final String name;
     private final String provider;
     private final String baseUrl;
     private final String model;
     private final float temperature;
+    private final int maxInputTokens;
     private final int maxTokens;
+    private final String thinkingStrength;
     private final String protocol;
 
     public ApiProfile(String provider, String baseUrl, String model, float temperature, int maxTokens) {
-        this(provider, baseUrl, model, temperature, maxTokens, PROTOCOL_CHAT_COMPLETIONS);
+        this("default", "", provider, baseUrl, model, temperature,
+            DEFAULT_MAX_INPUT_TOKENS, maxTokens, THINKING_AUTO, PROTOCOL_CHAT_COMPLETIONS);
     }
 
     public ApiProfile(String provider, String baseUrl, String model, float temperature, int maxTokens, String protocol) {
-        String name = provider == null ? PROVIDER_CUSTOM : provider.trim();
-        if (name.isEmpty()) name = PROVIDER_CUSTOM;
-        this.provider = name;
+        this("default", "", provider, baseUrl, model, temperature,
+            DEFAULT_MAX_INPUT_TOKENS, maxTokens, THINKING_AUTO, protocol);
+    }
+
+    public ApiProfile(String id, String name, String provider, String baseUrl, String model,
+                      float temperature, int maxInputTokens, int maxTokens,
+                      String thinkingStrength, String protocol) {
+        this.id = validateId(id);
+        this.name = validateName(name);
+        String selectedProvider = provider == null ? PROVIDER_CUSTOM : provider.trim();
+        this.provider = selectedProvider.isEmpty() ? PROVIDER_CUSTOM : selectedProvider;
         this.baseUrl = normalizeBaseUrl(baseUrl);
         this.model = validateModel(model);
         this.temperature = validateTemperature(temperature);
+        this.maxInputTokens = validateMaxInputTokens(maxInputTokens);
         this.maxTokens = validateMaxTokens(maxTokens);
-        this.protocol = PROTOCOL_RESPONSES.equals(protocol) ? PROTOCOL_RESPONSES : PROTOCOL_CHAT_COMPLETIONS;
+        this.thinkingStrength = validateThinkingStrength(thinkingStrength);
+        this.protocol = validateProtocol(protocol);
     }
 
+    public String getId() { return id; }
+    public String getName() { return name; }
     public String getProvider() { return provider; }
     public String getBaseUrl() { return baseUrl; }
     public String getModel() { return model; }
     public float getTemperature() { return temperature; }
+    public int getMaxInputTokens() { return maxInputTokens; }
     public int getMaxTokens() { return maxTokens; }
+    public String getThinkingStrength() { return thinkingStrength; }
     public String getProtocol() { return protocol; }
-    public boolean usesResponsesProtocol() { return PROTOCOL_RESPONSES.equals(protocol); }
 
-    /** Accepts a service root, an API prefix ending in /v1, or a full endpoint path. */
+    public boolean usesResponsesProtocol() { return PROTOCOL_RESPONSES.equals(protocol); }
+    public boolean usesAnthropicProtocol() { return PROTOCOL_ANTHROPIC_MESSAGES.equals(protocol); }
+    public boolean usesGeminiProtocol() { return PROTOCOL_GEMINI.equals(protocol); }
+
+    /** Accepts a service root, a versioned API prefix, or a full common endpoint path. */
     public String getChatCompletionsUrl() { return endpointUrl("/chat/completions"); }
     public String getResponsesUrl() { return endpointUrl("/responses"); }
-    public String getEndpointUrl() { return usesResponsesProtocol() ? getResponsesUrl() : getChatCompletionsUrl(); }
-    public String getModelsUrl() { return endpointUrl("/models"); }
+    public String getAnthropicMessagesUrl() { return endpointUrl("/messages"); }
+    public String getEndpointUrl() {
+        if (usesResponsesProtocol()) return getResponsesUrl();
+        if (usesAnthropicProtocol()) return getAnthropicMessagesUrl();
+        if (usesGeminiProtocol()) return geminiEndpointUrl();
+        return getChatCompletionsUrl();
+    }
+    public String getModelsUrl() {
+        if (usesGeminiProtocol()) return rootWithDefaultVersion("/v1beta") + "/models";
+        return endpointUrl("/models");
+    }
 
     private String endpointUrl(String suffix) {
         String root = apiRoot();
         String path = URI.create(root).getPath();
         if (path == null || path.isEmpty()) root += "/v1";
+        if (usesAnthropicProtocol() && !root.toLowerCase(Locale.ROOT).endsWith("/v1")) {
+            root += "/v1";
+        }
         return root + suffix;
+    }
+
+    private String geminiEndpointUrl() {
+        String modelId = model.startsWith("models/") ? model.substring("models/".length()) : model;
+        String encoded;
+        try {
+            encoded = URLEncoder.encode(modelId, "UTF-8").replace("+", "%20");
+        } catch (java.io.UnsupportedEncodingException impossible) {
+            throw new IllegalStateException("UTF-8 is unavailable", impossible);
+        }
+        return rootWithDefaultVersion("/v1beta") + "/models/" + encoded + ":streamGenerateContent?alt=sse";
+    }
+
+    private String rootWithDefaultVersion(String version) {
+        String root = apiRoot();
+        String path = URI.create(root).getPath();
+        return path == null || path.isEmpty() ? root + version : root;
     }
 
     private String apiRoot() {
         String root = baseUrl;
         String lower = root.toLowerCase(Locale.ROOT);
-        String[] suffixes = {"/chat/completions", "/responses", "/models"};
+        String[] suffixes = {"/chat/completions", "/responses", "/messages", "/models"};
         for (String suffix : suffixes) {
             if (lower.endsWith(suffix)) {
                 root = root.substring(0, root.length() - suffix.length());
@@ -69,13 +134,11 @@ public final class ApiProfile {
         return root;
     }
 
-    public boolean usesHttps() {
-        return baseUrl.regionMatches(true, 0, "https://", 0, 8);
-    }
+    public boolean usesHttps() { return baseUrl.regionMatches(true, 0, "https://", 0, 8); }
 
     public static String normalizeBaseUrl(String rawUrl) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
-            throw new IllegalArgumentException("请输入 API Base URL。" );
+            throw new IllegalArgumentException("请输入 API Base URL。");
         }
         String value = rawUrl.trim();
         while (value.endsWith("/") && value.length() > 1) value = value.substring(0, value.length() - 1);
@@ -83,45 +146,80 @@ public final class ApiProfile {
         try {
             uri = URI.create(value);
         } catch (IllegalArgumentException exception) {
-            throw new IllegalArgumentException("API 地址格式不正确，请检查 URL。" );
+            throw new IllegalArgumentException("API 地址格式不正确，请检查 URL。");
         }
         String scheme = uri.getScheme();
         if (scheme == null || !(scheme.equalsIgnoreCase("https") || scheme.equalsIgnoreCase("http"))) {
-            throw new IllegalArgumentException("API 地址需以 https:// 或 http:// 开头。" );
+            throw new IllegalArgumentException("API 地址需以 https:// 或 http:// 开头。");
         }
         if (uri.getHost() == null || uri.getHost().isEmpty() || uri.getPort() > 65535) {
-            throw new IllegalArgumentException("API 地址中的主机名或端口无效。" );
+            throw new IllegalArgumentException("API 地址中的主机名或端口无效。");
         }
         if (uri.getUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
             || value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0 || value.indexOf('\0') >= 0) {
-            throw new IllegalArgumentException("请将鉴权信息填写在 API 密钥栏，并移除 URL 查询参数。" );
+            throw new IllegalArgumentException("请将鉴权信息填写在 API 密钥栏，并移除 URL 查询参数。");
+        }
+        return value;
+    }
+
+    private static String validateId(String raw) {
+        String value = raw == null ? "" : raw.trim();
+        if (value.isEmpty()) value = UUID.randomUUID().toString();
+        if (value.length() > 80 || !value.matches("[A-Za-z0-9_-]+")) {
+            throw new IllegalArgumentException("模型配置 ID 无效。");
+        }
+        return value;
+    }
+
+    private static String validateName(String raw) {
+        String value = raw == null ? "" : raw.trim();
+        if (value.length() > 80 || value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
+            throw new IllegalArgumentException("配置名称最多 80 个字符。");
         }
         return value;
     }
 
     public static String validateModel(String rawModel) {
         if (rawModel == null || rawModel.trim().isEmpty()) {
-            throw new IllegalArgumentException("请填写模型名称，例如 gpt-4o-mini。" );
+            throw new IllegalArgumentException("请填写模型名称，例如 gpt-4o-mini。");
         }
         if (rawModel.length() > 200 || rawModel.indexOf('\n') >= 0 || rawModel.indexOf('\r') >= 0) {
-            throw new IllegalArgumentException("模型名称无效。" );
+            throw new IllegalArgumentException("模型名称无效。");
         }
-        String model = rawModel.trim();
-        return model;
+        return rawModel.trim();
     }
 
     public static float validateTemperature(float value) {
         if (Float.isNaN(value) || Float.isInfinite(value) || value < 0f || value > 2f) {
-            throw new IllegalArgumentException("Temperature 应设置为 0 到 2。" );
+            throw new IllegalArgumentException("Temperature 应设置为 0 到 2。");
+        }
+        return value;
+    }
+
+    public static int validateMaxInputTokens(int value) {
+        if (value < 1024 || value > 2000000) {
+            throw new IllegalArgumentException("最大输入上下文应设置为 1024 到 2000000 tokens。");
         }
         return value;
     }
 
     public static int validateMaxTokens(int value) {
-        if (value < 32 || value > 65536) {
-            throw new IllegalArgumentException("最大输出长度应设置为 32 到 65536 tokens。" );
+        if (value < 32 || value > 1048576) {
+            throw new IllegalArgumentException("最大输出长度应设置为 32 到 1048576 tokens。");
         }
         return value;
+    }
+
+    public static String validateThinkingStrength(String value) {
+        if (THINKING_AUTO.equals(value) || THINKING_LOW.equals(value)
+            || THINKING_MEDIUM.equals(value) || THINKING_HIGH.equals(value)) return value;
+        return THINKING_AUTO;
+    }
+
+    public static String validateProtocol(String value) {
+        if (PROTOCOL_RESPONSES.equals(value) || PROTOCOL_ANTHROPIC_MESSAGES.equals(value)
+            || PROTOCOL_GEMINI.equals(value)) return value;
+        return PROTOCOL_CHAT_COMPLETIONS;
     }
 
     public static String presetBaseUrl(String provider) {
@@ -129,6 +227,8 @@ public final class ApiProfile {
         if (PROVIDER_DEEPSEEK.equals(provider)) return "https://api.deepseek.com/v1";
         if (PROVIDER_OPENROUTER.equals(provider)) return "https://openrouter.ai/api/v1";
         if (PROVIDER_OLLAMA.equals(provider)) return "http://10.0.2.2:11434/v1";
+        if (PROVIDER_ANTHROPIC.equals(provider)) return "https://api.anthropic.com";
+        if (PROVIDER_GEMINI.equals(provider)) return "https://generativelanguage.googleapis.com/v1beta";
         return "";
     }
 
@@ -137,6 +237,8 @@ public final class ApiProfile {
         if (PROVIDER_DEEPSEEK.equals(provider)) return "deepseek-chat";
         if (PROVIDER_OPENROUTER.equals(provider)) return "openai/gpt-4o-mini";
         if (PROVIDER_OLLAMA.equals(provider)) return "qwen2.5:3b";
+        if (PROVIDER_ANTHROPIC.equals(provider)) return "claude-sonnet-4-5";
+        if (PROVIDER_GEMINI.equals(provider)) return "gemini-2.5-flash";
         return "";
     }
 
@@ -147,6 +249,12 @@ public final class ApiProfile {
         if (value.equals("https://api.deepseek.com/v1") || value.equals("https://api.deepseek.com")) return PROVIDER_DEEPSEEK;
         if (value.equals("https://openrouter.ai/api/v1")) return PROVIDER_OPENROUTER;
         if (value.equals("http://10.0.2.2:11434/v1") || value.equals("http://localhost:11434/v1")) return PROVIDER_OLLAMA;
+        if (value.equals("https://api.anthropic.com") || value.equals("https://api.anthropic.com/v1")) return PROVIDER_ANTHROPIC;
+        if (value.startsWith("https://generativelanguage.googleapis.com/")) return PROVIDER_GEMINI;
         return PROVIDER_CUSTOM;
+    }
+
+    @Override public String toString() {
+        return name + " " + provider + " " + model;
     }
 }

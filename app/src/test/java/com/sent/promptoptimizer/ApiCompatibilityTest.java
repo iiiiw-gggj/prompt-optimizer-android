@@ -45,6 +45,21 @@ public final class ApiCompatibilityTest {
         assertEquals("https://gateway.example/v1/models", full.getModelsUrl());
     }
 
+    @Test public void constructsAnthropicAndGeminiEndpointsAndCatalogues() {
+        ApiProfile anthropicRoot = new ApiProfile(ApiProfile.PROVIDER_ANTHROPIC,
+            "https://api.anthropic.com", "claude-sonnet-4-5", 0.7f, 2048,
+            ApiProfile.PROTOCOL_ANTHROPIC_MESSAGES);
+        assertEquals("https://api.anthropic.com/v1/messages", anthropicRoot.getEndpointUrl());
+        assertEquals("https://api.anthropic.com/v1/models", anthropicRoot.getModelsUrl());
+
+        ApiProfile gemini = new ApiProfile(ApiProfile.PROVIDER_GEMINI,
+            "https://generativelanguage.googleapis.com/v1beta", "models/gemini-2.5-flash", 0.7f, 2048,
+            ApiProfile.PROTOCOL_GEMINI);
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+            gemini.getEndpointUrl());
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/models", gemini.getModelsUrl());
+    }
+
     @Test public void recognizesProviderPresetsAndLocalEmulatorHost() {
         assertEquals("OpenAI", ApiProfile.providerFor("https://api.openai.com/v1"));
         assertEquals("DeepSeek", ApiProfile.providerFor("https://api.deepseek.com/v1"));
@@ -70,7 +85,11 @@ public final class ApiCompatibilityTest {
         assertInvalid(() -> ApiProfile.validateTemperature(-0.01f));
         assertInvalid(() -> ApiProfile.validateTemperature(2.01f));
         assertInvalid(() -> ApiProfile.validateMaxTokens(31));
-        assertInvalid(() -> ApiProfile.validateMaxTokens(65537));
+        assertEquals(65537, ApiProfile.validateMaxTokens(65537));
+        assertInvalid(() -> ApiProfile.validateMaxTokens(1048577));
+        assertEquals(128000, ApiProfile.validateMaxInputTokens(128000));
+        assertInvalid(() -> ApiProfile.validateMaxInputTokens(1023));
+        assertInvalid(() -> ApiProfile.validateMaxInputTokens(2000001));
         assertInvalid(() -> ApiProfile.validateModel(" "));
         assertInvalid(() -> ApiConfigStore.validateKey("line1\nline2"));
     }

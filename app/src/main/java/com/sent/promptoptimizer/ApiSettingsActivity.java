@@ -2,7 +2,6 @@ package com.sent.promptoptimizer;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.Dialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -26,7 +25,6 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
@@ -55,7 +53,20 @@ public final class ApiSettingsActivity extends Activity {
         ApiProfile.PROVIDER_DEEPSEEK,
         ApiProfile.PROVIDER_OPENROUTER,
         ApiProfile.PROVIDER_OLLAMA,
+        ApiProfile.PROVIDER_ANTHROPIC,
+        ApiProfile.PROVIDER_GEMINI,
         ApiProfile.PROVIDER_CUSTOM
+    };
+    private static final String[] PROTOCOLS = {
+        ApiProfile.PROTOCOL_CHAT_COMPLETIONS,
+        ApiProfile.PROTOCOL_RESPONSES,
+        ApiProfile.PROTOCOL_ANTHROPIC_MESSAGES,
+        ApiProfile.PROTOCOL_GEMINI
+    };
+    private static final String[] THINKING_LEVELS = {"自动", "低", "中", "高"};
+    private static final String[] THINKING_VALUES = {
+        ApiProfile.THINKING_AUTO, ApiProfile.THINKING_LOW,
+        ApiProfile.THINKING_MEDIUM, ApiProfile.THINKING_HIGH
     };
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -64,26 +75,33 @@ public final class ApiSettingsActivity extends Activity {
     private Spinner providerField;
     private EditText urlField;
     private EditText modelField;
+    private EditText profileNameField;
     private EditText keyField;
+    private EditText maxInputTokensField;
     private EditText maxTokensField;
+    private Spinner protocolField;
+    private Spinner thinkingField;
     private SeekBar temperatureField;
     private TextView temperatureValue;
+    private TextView activeProfileLabel;
+    private LinearLayout savedProfilePreview;
+    private ScrollView pageScroll;
+    private TextView browseProfilesButton;
+    private TextView newProfileButton;
+    private TextView deleteProfileButton;
     private CheckBox allowHttp;
     private CheckBox clearSavedKey;
     private TextView saveButton;
     private TextView testButton;
     private TextView fetchButton;
-    private ProgressBar fetchProgress;
-    private LinearLayout protocolChatCard;
-    private LinearLayout protocolResponsesCard;
-    private TextView protocolChatState;
-    private TextView protocolResponsesState;
     private String selectedProtocol = ApiProfile.PROTOCOL_CHAT_COMPLETIONS;
-    private String[] filteredModels;
-    private boolean initializedProvider;
+    private String editingProfileId;
+    private String lastProvider;
+    private boolean loadingProfile;
     private boolean tokenVisible;
     private boolean requestInProgress;
     private OpenAiCompatibleClient.Call activeCall;
+    private AlertDialog profileBrowserDialog;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -125,6 +143,7 @@ public final class ApiSettingsActivity extends Activity {
         root.addView(top, new LinearLayout.LayoutParams(-1, -2));
 
         ScrollView scroll = new ScrollView(this);
+        pageScroll = scroll;
         scroll.setFillViewport(false);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
@@ -135,6 +154,8 @@ public final class ApiSettingsActivity extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
         content.addView(heroCard(), spaced(0, 18));
+        addSectionHeader(content, "00", "已保存配置", "可搜索、切换或新建模型连接");
+        addProfileManager(content);
         addSectionHeader(content, "01", "服务商", "选择你的模型平台");
         addProviderPicker(content);
 
@@ -144,7 +165,7 @@ public final class ApiSettingsActivity extends Activity {
         addSectionHeader(content, "03", "连接信息", "地址、密钥与模型");
         addConnectionCard(content);
 
-        addSectionHeader(content, "04", "生成偏好", "让输出更贴合你的习惯");
+        addSectionHeader(content, "04", "生成偏好", "上下文估算、输出长度与思考强度");
         addGenerationCard(content);
 
         allowHttp = new CheckBox(this);
@@ -162,6 +183,8 @@ public final class ApiSettingsActivity extends Activity {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { updateHttpVisibility(); }
             @Override public void afterTextChanged(Editable value) {}
         });
+        if (config.listProfiles().isEmpty()) beginNewProfile(false);
+        else loadProfileIntoForm(config.readProfile());
 
         LinearLayout footer = column();
         footer.setPadding(dp(18), dp(10), dp(18), dp(13));
@@ -232,6 +255,239 @@ public final class ApiSettingsActivity extends Activity {
         parent.addView(header, spaced(17, 10));
     }
 
+    private void addProfileManager(LinearLayout parent) {
+        LinearLayout card = column();
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.setBackground(round(SURFACE, 17, LINE, 1));
+        LinearLayout heading = row();
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        activeProfileLabel = text("正在编辑配置", 12, TEXT);
+        activeProfileLabel.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        heading.addView(activeProfileLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        browseProfilesButton = text("⌕  浏览", 10, LIME);
+        browseProfilesButton.setGravity(Gravity.CENTER);
+        browseProfilesButton.setPadding(dp(10), dp(9), dp(10), dp(9));
+        browseProfilesButton.setBackground(ripple(SURFACE_ALT, 12, LINE, 1));
+        browseProfilesButton.setOnClickListener(v -> browseProfiles());
+        heading.addView(browseProfilesButton);
+        card.addView(heading);
+
+        LinearLayout actions = row();
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        newProfileButton = text("＋ 新建配置", 10, LIME);
+        newProfileButton.setGravity(Gravity.CENTER);
+        newProfileButton.setPadding(dp(12), dp(10), dp(12), dp(10));
+        newProfileButton.setBackground(ripple(SURFACE_ALT, 12, LINE, 1));
+        newProfileButton.setOnClickListener(v -> beginNewProfile());
+        actions.addView(newProfileButton, new LinearLayout.LayoutParams(0, dp(40), 1));
+        deleteProfileButton = text("删除当前", 10, MUTED);
+        deleteProfileButton.setGravity(Gravity.CENTER);
+        deleteProfileButton.setPadding(dp(12), dp(10), dp(12), dp(10));
+        deleteProfileButton.setBackground(ripple(SURFACE_ALT, 12, LINE, 1));
+        LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(0, dp(40), 1);
+        deleteLp.leftMargin = dp(8);
+        actions.addView(deleteProfileButton, deleteLp);
+        deleteProfileButton.setOnClickListener(v -> deleteCurrentProfile());
+        card.addView(actions, spaced(9, 0));
+        savedProfilePreview = column();
+        card.addView(savedProfilePreview, spaced(8, 0));
+        parent.addView(card, new LinearLayout.LayoutParams(-1, -2));
+        editingProfileId = config.getActiveProfileId();
+        updateActiveProfileLabel(config.readProfile());
+    }
+
+    private void updateActiveProfileLabel(ApiProfile profile) {
+        if (activeProfileLabel == null) return;
+        String name = profile.getName().trim().isEmpty()
+            ? profile.getProvider() + " · " + profile.getModel() : profile.getName();
+        activeProfileLabel.setMaxLines(2);
+        activeProfileLabel.setText((isPersistedProfile(profile.getId()) ? "▣  " : "草稿 · ") + name);
+        renderSavedProfilePreview();
+        boolean saved = false;
+        for (ApiProfile item : config.listProfiles()) if (item.getId().equals(profile.getId())) { saved = true; break; }
+        if (deleteProfileButton != null) {
+            deleteProfileButton.setEnabled(saved && !requestInProgress);
+            deleteProfileButton.setAlpha(saved ? 1f : 0.45f);
+        }
+    }
+
+    private void renderSavedProfilePreview() {
+        if (savedProfilePreview == null) return;
+        savedProfilePreview.removeAllViews();
+        List<ApiProfile> saved = config.listProfiles();
+        browseProfilesButton.setText("浏览 (" + saved.size() + ")");
+        if (saved.isEmpty()) {
+            savedProfilePreview.addView(text("还没有已保存配置，填写后点击底部保存。", 10, QUIET));
+            return;
+        }
+        for (int i = 0; i < Math.min(3, saved.size()); i++) {
+            ApiProfile profile = saved.get(i);
+            String name = profile.getName().isEmpty() ? profile.getModel() : profile.getName();
+            TextView item = text((profile.getId().equals(editingProfileId) ? "✓  " : "○  ") + name
+                + "\n" + protocolShort(profile) + " · " + profile.getModel(), 10, MUTED);
+            item.setPadding(dp(10), dp(8), dp(10), dp(8));
+            item.setBackground(ripple(SURFACE_ALT, 11, LINE, 1));
+            item.setContentDescription("切换配置 " + name);
+            item.setOnClickListener(v -> { if (!requestInProgress) switchSavedProfile(profile); });
+            savedProfilePreview.addView(item, spaced(4, 0));
+        }
+        if (saved.size() > 3) savedProfilePreview.addView(text("其余配置可通过「浏览」搜索选择", 9, QUIET), spaced(5, 0));
+    }
+
+    private void switchSavedProfile(ApiProfile profile) {
+        try {
+            config.selectProfile(profile.getId());
+            loadProfileIntoForm(profile);
+        } catch (RuntimeException exception) { error(exception.getMessage()); }
+    }
+
+    private void browseProfiles() {
+        List<ApiProfile> profiles = config.listProfiles();
+        if (profiles.isEmpty()) {
+            Toast.makeText(this, "还没有已保存的模型配置", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        LinearLayout panel = column();
+        panel.setPadding(dp(18), dp(14), dp(18), dp(10));
+        panel.setBackgroundColor(SURFACE);
+        TextView title = text("模型配置库", 17, TEXT);
+        title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        panel.addView(title);
+        TextView helper = text("点击配置后载入设置页；修改后点底部保存。", 10, MUTED);
+        panel.addView(helper, spaced(4, 9));
+        EditText search = edit("", "按名称、服务商或模型搜索", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        panel.addView(search, spaced(0, 8));
+        ListView list = new ListView(this);
+        list.setDivider(new ColorDrawable(LINE));
+        list.setDividerHeight(dp(1));
+        list.setBackground(round(BG, 13, LINE, 1));
+        ArrayAdapter<ApiProfile> adapter = new ArrayAdapter<ApiProfile>(this, android.R.layout.simple_list_item_2, android.R.id.text1, profiles) {
+            private List<ApiProfile> visible = new java.util.ArrayList<>(profiles);
+            @Override public int getCount() { return visible.size(); }
+            @Override public ApiProfile getItem(int position) { return visible.get(position); }
+            @Override public android.widget.Filter getFilter() {
+                return new android.widget.Filter() {
+                    @Override protected FilterResults performFiltering(CharSequence constraint) {
+                        String query = constraint == null ? "" : constraint.toString().trim().toLowerCase(Locale.ROOT);
+                        java.util.ArrayList<ApiProfile> matches = new java.util.ArrayList<>();
+                        for (ApiProfile profile : profiles) {
+                            if (profile.toString().toLowerCase(Locale.ROOT).contains(query)) matches.add(profile);
+                        }
+                        FilterResults results = new FilterResults();
+                        results.values = matches;
+                        results.count = matches.size();
+                        return results;
+                    }
+                    @Override @SuppressWarnings("unchecked") protected void publishResults(CharSequence constraint, FilterResults results) {
+                        visible = (List<ApiProfile>) results.values;
+                        notifyDataSetChanged();
+                    }
+                };
+            }
+            @Override public View getView(int position, View convertView, android.view.ViewGroup parentView) {
+                LinearLayout item = column();
+                item.setPadding(dp(14), dp(10), dp(14), dp(9));
+                item.setBackground(ripple(SURFACE, 6));
+                ApiProfile profile = getItem(position);
+                String titleText = profile == null ? "" : profile.getName().trim().isEmpty()
+                    ? profile.getProvider() + " · " + profile.getModel() : profile.getName();
+                TextView name = text(titleText, 12, TEXT);
+                name.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+                TextView details = text(profile == null ? "" : profile.getProvider() + "  ·  "
+                    + profile.getModel() + "  ·  " + protocolShort(profile), 9, MUTED);
+                item.addView(name);
+                item.addView(details, spaced(3, 0));
+                return item;
+            }
+        };
+        list.setAdapter(adapter);
+        int listHeight = Math.min(Math.max(dp(210), getResources().getDisplayMetrics().heightPixels / 2), dp(430));
+        panel.addView(list, new LinearLayout.LayoutParams(-1, listHeight));
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { adapter.getFilter().filter(s); }
+            @Override public void afterTextChanged(Editable value) {}
+        });
+        AlertDialog dialog = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setView(panel).setNegativeButton("关闭", null).create();
+        profileBrowserDialog = dialog;
+        list.setOnItemClickListener((parentView, view, position, id) -> {
+            ApiProfile selected = adapter.getItem(position);
+            if (selected == null) return;
+            switchSavedProfile(selected);
+            dialog.dismiss();
+            Toast.makeText(this, "已载入「" + selected.getName() + "」", Toast.LENGTH_SHORT).show();
+        });
+        dialog.show();
+        dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels - dp(42), dp(430)), -2);
+    }
+
+    private void beginNewProfile() { beginNewProfile(true); }
+
+    private void beginNewProfile(boolean announce) {
+        String provider = ApiProfile.PROVIDER_OPENAI;
+        ApiProfile draft = new ApiProfile("", "", provider,
+            ApiProfile.presetBaseUrl(provider), ApiProfile.presetModel(provider), 0.7f,
+            ApiProfile.DEFAULT_MAX_INPUT_TOKENS, ApiProfile.DEFAULT_MAX_OUTPUT_TOKENS,
+            ApiProfile.THINKING_AUTO, ApiProfile.PROTOCOL_CHAT_COMPLETIONS);
+        editingProfileId = draft.getId();
+        loadProfileIntoForm(draft);
+        pageScroll.smoothScrollTo(0, 0);
+        if (announce) Toast.makeText(this, "填写配置后保存，即可加入模型配置库", Toast.LENGTH_SHORT).show();
+    }
+
+    private void loadProfileIntoForm(ApiProfile profile) {
+        loadingProfile = true;
+        editingProfileId = profile.getId();
+        lastProvider = profile.getProvider();
+        profileNameField.setText(profile.getName());
+        providerField.setSelection(indexOf(profile.getProvider()));
+        urlField.setText(profile.getBaseUrl());
+        modelField.setText(profile.getModel());
+        selectedProtocol = profile.getProtocol();
+        selectSpinnerValue(protocolField, PROTOCOLS, selectedProtocol);
+        maxInputTokensField.setText(String.valueOf(profile.getMaxInputTokens()));
+        maxTokensField.setText(String.valueOf(profile.getMaxTokens()));
+        temperatureField.setProgress(Math.round(profile.getTemperature() * 100f));
+        selectSpinnerValue(thinkingField, THINKING_VALUES, profile.getThinkingStrength());
+        keyField.setText("");
+        boolean hasKey = config.hasSavedKey(profile.getId());
+        keyField.setHint(hasKey ? "已加密保存 · 留空以继续使用" : "粘贴 API Key");
+        clearSavedKey.setChecked(false);
+        clearSavedKey.setVisibility(hasKey ? View.VISIBLE : View.GONE);
+        allowHttp.setChecked(!profile.usesHttps() && config.isHttpAllowed(profile.getId()));
+        updateHttpVisibility();
+        updateActiveProfileLabel(profile);
+        loadingProfile = false;
+    }
+
+    private void deleteCurrentProfile() {
+        boolean saved = false;
+        for (ApiProfile profile : config.listProfiles()) if (profile.getId().equals(editingProfileId)) { saved = true; break; }
+        if (!saved) {
+            Toast.makeText(this, "当前配置尚未保存", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("删除模型配置")
+            .setMessage("将删除「" + activeProfileLabel.getText() + "」及其设备上加密保存的密钥。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除", (dialog, which) -> {
+                try {
+                    config.deleteProfile(editingProfileId);
+                    if (config.listProfiles().isEmpty()) beginNewProfile();
+                    else {
+                        ApiProfile next = config.readProfile();
+                        editingProfileId = next.getId();
+                        loadProfileIntoForm(next);
+                    }
+                    Toast.makeText(this, "配置已删除", Toast.LENGTH_SHORT).show();
+                } catch (Exception exception) {
+                    error(exception.getMessage());
+                }
+            }).show();
+    }
+
     private void addProviderPicker(LinearLayout parent) {
         LinearLayout card = column();
         card.setPadding(dp(14), dp(11), dp(14), dp(10));
@@ -265,6 +521,7 @@ public final class ApiSettingsActivity extends Activity {
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         providerField.setAdapter(adapter);
         ApiProfile saved = config.readProfile();
+        lastProvider = saved.getProvider();
         providerField.setSelection(indexOf(saved.getProvider()));
         providerField.setPopupBackgroundDrawable(round(SURFACE, 14, LINE, 1));
         LinearLayout.LayoutParams spinnerLp = new LinearLayout.LayoutParams(-1, dp(48));
@@ -274,14 +531,28 @@ public final class ApiSettingsActivity extends Activity {
 
         providerField.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parentView, View view, int position, long id) {
-                if (!initializedProvider) { initializedProvider = true; return; }
                 String selected = PROVIDERS[position];
+                if (loadingProfile || selected.equals(lastProvider)) return;
+                lastProvider = selected;
                 if (ApiProfile.PROVIDER_CUSTOM.equals(selected)) {
-                    if (urlField.getText().toString().trim().isEmpty()) urlField.setText(saved.getBaseUrl());
-                    if (modelField.getText().toString().trim().isEmpty()) modelField.setText(saved.getModel());
+                    urlField.setText("");
+                    modelField.setText("");
                 } else {
                     urlField.setText(ApiProfile.presetBaseUrl(selected));
                     modelField.setText(ApiProfile.presetModel(selected));
+                }
+                if (ApiProfile.PROVIDER_ANTHROPIC.equals(selected)) {
+                    selectedProtocol = ApiProfile.PROTOCOL_ANTHROPIC_MESSAGES;
+                    selectSpinnerValue(protocolField, PROTOCOLS, selectedProtocol);
+                } else if (ApiProfile.PROVIDER_GEMINI.equals(selected)) {
+                    selectedProtocol = ApiProfile.PROTOCOL_GEMINI;
+                    selectSpinnerValue(protocolField, PROTOCOLS, selectedProtocol);
+                } else if (ApiProfile.PROVIDER_OPENAI.equals(selected)
+                    || ApiProfile.PROVIDER_DEEPSEEK.equals(selected)
+                    || ApiProfile.PROVIDER_OPENROUTER.equals(selected)
+                    || ApiProfile.PROVIDER_OLLAMA.equals(selected)) {
+                    selectedProtocol = ApiProfile.PROTOCOL_CHAT_COMPLETIONS;
+                    selectSpinnerValue(protocolField, PROTOCOLS, selectedProtocol);
                 }
                 updateHttpVisibility();
             }
@@ -290,77 +561,72 @@ public final class ApiSettingsActivity extends Activity {
     }
 
     private void addProtocolPicker(LinearLayout parent) {
-        LinearLayout pair = row();
-        protocolChatCard = protocolCard("01", "Chat Completions", "POST  /chat/completions", false);
-        protocolResponsesCard = protocolCard("02", "Responses API", "POST  /responses", true);
-        LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0, dp(88), 1);
-        left.rightMargin = dp(6);
-        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, dp(88), 1);
-        right.leftMargin = dp(6);
-        pair.addView(protocolChatCard, left);
-        pair.addView(protocolResponsesCard, right);
-        parent.addView(pair, new LinearLayout.LayoutParams(-1, -2));
-        selectedProtocol = config.readProfile().getProtocol();
-        updateProtocolCards(false);
-    }
-
-    private LinearLayout protocolCard(String index, String name, String path, boolean responses) {
         LinearLayout card = column();
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(12), dp(9), dp(9), dp(9));
-        TextView number = text(index, 8, LIME);
-        number.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        TextView title = text(name, 11, TEXT);
+        card.setPadding(dp(14), dp(11), dp(14), dp(10));
+        card.setBackground(round(SURFACE, 17, LINE, 1));
+        TextView title = text("接口协议", 10, MUTED);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        TextView endpoint = text(path, 8, MUTED);
-        TextView selected = text("✓ 已选择", 8, LIME);
-        card.addView(number);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(-1, -2);
-        titleLp.topMargin = dp(3);
-        card.addView(title, titleLp);
-        LinearLayout.LayoutParams pathLp = new LinearLayout.LayoutParams(-1, -2);
-        pathLp.topMargin = dp(2);
-        card.addView(endpoint, pathLp);
-        LinearLayout.LayoutParams selectedLp = new LinearLayout.LayoutParams(-1, -2);
-        selectedLp.topMargin = dp(3);
-        card.addView(selected, selectedLp);
-        if (responses) protocolResponsesState = selected; else protocolChatState = selected;
-        card.setClickable(true);
-        card.setFocusable(true);
-        card.setOnClickListener(v -> {
-            selectedProtocol = responses ? ApiProfile.PROTOCOL_RESPONSES : ApiProfile.PROTOCOL_CHAT_COMPLETIONS;
-            updateProtocolCards(true);
+        card.addView(title);
+        protocolField = styledSpinner(PROTOCOLS, 0);
+        card.addView(protocolField, spaced(2, 0));
+        protocolField.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parentView, View view, int position, long id) {
+                if (position >= 0 && position < PROTOCOLS.length) selectedProtocol = PROTOCOLS[position];
+            }
+            @Override public void onNothingSelected(AdapterView<?> parentView) {}
         });
-        return card;
+        ApiProfile saved = config.readProfile();
+        selectedProtocol = saved.getProtocol();
+        selectSpinnerValue(protocolField, PROTOCOLS, selectedProtocol);
+        TextView note = text("Chat Completions · Responses · Anthropic Messages · Gemini GenerateContent", 9, QUIET);
+        note.setLineSpacing(dp(2), 1f);
+        card.addView(note, spaced(3, 0));
+        parent.addView(card, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private void updateProtocolCards(boolean animate) {
-        if (protocolChatCard == null || protocolResponsesCard == null) return;
-        boolean responses = ApiProfile.PROTOCOL_RESPONSES.equals(selectedProtocol);
-        styleProtocolCard(protocolChatCard, !responses, animate);
-        styleProtocolCard(protocolResponsesCard, responses, animate);
-        if (protocolChatState != null) protocolChatState.setVisibility(responses ? View.GONE : View.VISIBLE);
-        if (protocolResponsesState != null) protocolResponsesState.setVisibility(responses ? View.VISIBLE : View.GONE);
+    private Spinner styledSpinner(String[] values, int selectedIndex) {
+        Spinner spinner = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, values) {
+            @Override public View getView(int position, View convertView, android.view.ViewGroup parentView) {
+                TextView item = (TextView) super.getView(position, convertView, parentView);
+                item.setTextColor(TEXT);
+                item.setTextSize(13);
+                item.setPadding(dp(4), dp(7), dp(4), dp(7));
+                return item;
+            }
+            @Override public View getDropDownView(int position, View convertView, android.view.ViewGroup parentView) {
+                TextView item = (TextView) super.getDropDownView(position, convertView, parentView);
+                item.setTextColor(TEXT);
+                item.setTextSize(12);
+                item.setPadding(dp(14), dp(12), dp(14), dp(12));
+                item.setBackgroundColor(SURFACE);
+                return item;
+            }
+        };
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        spinner.setSelection(Math.max(0, Math.min(selectedIndex, values.length - 1)));
+        spinner.setPopupBackgroundDrawable(round(SURFACE, 14, LINE, 1));
+        return spinner;
     }
 
-    private void styleProtocolCard(View card, boolean selected, boolean animate) {
-        card.setBackground(ripple(selected ? SURFACE_ALT : SURFACE, 15,
-            selected ? LIME_DARK : LINE, selected ? 1 : 1));
-        card.setElevation(dp(selected ? 2 : 0));
-        card.setAlpha(selected ? 1f : 0.78f);
-        if (animate) {
-            card.setScaleX(0.98f);
-            card.setScaleY(0.98f);
-            card.animate().scaleX(1f).scaleY(1f).alpha(selected ? 1f : 0.78f).setDuration(180).start();
+    private void selectSpinnerValue(Spinner spinner, String[] values, String value) {
+        if (spinner == null) return;
+        for (int i = 0; i < values.length; i++) {
+            if (values[i].equals(value)) { spinner.setSelection(i); return; }
         }
+        spinner.setSelection(0);
     }
 
     private void addConnectionCard(LinearLayout parent) {
         LinearLayout card = column();
         card.setPadding(dp(14), dp(14), dp(14), dp(13));
         card.setBackground(round(SURFACE, 18, LINE, 1));
-        fieldLabel(card, "API 地址", "Base URL 或兼容 API 前缀");
         ApiProfile saved = config.readProfile();
+        fieldLabel(card, "配置名称", "用于在已保存配置中搜索和识别");
+        profileNameField = edit(saved.getName(), "例如：工作用 Claude", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        card.addView(profileNameField, spaced(7, 13));
+        fieldLabel(card, "API 地址", "Base URL 或兼容 API 前缀");
         urlField = edit(saved.getBaseUrl(), "https://api.example.com/v1", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         card.addView(urlField, spaced(7, 13));
         TextView endpointHint = text("获取模型：GET  {地址}/models", 9, QUIET);
@@ -447,19 +713,31 @@ public final class ApiSettingsActivity extends Activity {
         LinearLayout card = column();
         card.setPadding(dp(14), dp(14), dp(14), dp(13));
         card.setBackground(round(SURFACE, 18, LINE, 1));
-        LinearLayout tokensHeader = row();
-        tokensHeader.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text("最大输出 tokens", 11, TEXT);
-        title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        tokensHeader.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView parameter = text("OUTPUT LENGTH", 8, QUIET);
-        parameter.setLetterSpacing(0.07f);
-        tokensHeader.addView(parameter);
-        card.addView(tokensHeader);
         ApiProfile saved = config.readProfile();
+
+        TextView inputTitle = text("最大输入上下文 tokens", 11, TEXT);
+        inputTitle.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        card.addView(inputTitle);
+        maxInputTokensField = edit(String.valueOf(saved.getMaxInputTokens()), "128000", InputType.TYPE_CLASS_NUMBER);
+        card.addView(maxInputTokensField, spaced(7, 2));
+        TextView inputHint = text("本机按文本长度估算预算并拦截超限输入；API 协议没有通用输入上限字段。", 9, MUTED);
+        inputHint.setLineSpacing(dp(2), 1f);
+        card.addView(inputHint, spaced(2, 13));
+
+        TextView outputTitle = text("最大输出 tokens", 11, TEXT);
+        outputTitle.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        card.addView(outputTitle);
         maxTokensField = edit(String.valueOf(saved.getMaxTokens()), "2048", InputType.TYPE_CLASS_NUMBER);
-        maxTokensField.setSingleLine(true);
-        card.addView(maxTokensField, spaced(8, 14));
+        card.addView(maxTokensField, spaced(7, 13));
+
+        TextView thinkingTitle = text("思考强度", 11, TEXT);
+        thinkingTitle.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        card.addView(thinkingTitle);
+        thinkingField = styledSpinner(THINKING_LEVELS, thinkingIndex(saved.getThinkingStrength()));
+        card.addView(thinkingField, spaced(2, 3));
+        TextView thinkingHint = text("自动使用模型默认值；其它等级会映射为当前协议支持的推理参数。", 9, MUTED);
+        thinkingHint.setLineSpacing(dp(2), 1f);
+        card.addView(thinkingHint, spaced(1, 13));
 
         LinearLayout tempHeader = row();
         tempHeader.setGravity(Gravity.CENTER_VERTICAL);
@@ -493,6 +771,12 @@ public final class ApiSettingsActivity extends Activity {
         parent.addView(card, new LinearLayout.LayoutParams(-1, -2));
     }
 
+    private int thinkingIndex(String value) {
+        for (int i = 0; i < THINKING_VALUES.length; i++) if (THINKING_VALUES[i].equals(value)) return i;
+        return 0;
+    }
+
+
     private void fieldLabel(LinearLayout parent, String title, String subtitle) {
         TextView label = text(title, 11, TEXT);
         label.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
@@ -515,10 +799,15 @@ public final class ApiSettingsActivity extends Activity {
             ? PROVIDERS[selection] : ApiProfile.PROVIDER_CUSTOM;
         String model = modelField.getText().toString().trim();
         if (model.isEmpty() && modelDiscovery) model = "model-directory-preview";
-        return new ApiProfile(provider,
+        int protocolPosition = protocolField.getSelectedItemPosition();
+        selectedProtocol = PROTOCOLS[Math.max(0, Math.min(protocolPosition, PROTOCOLS.length - 1))];
+        return new ApiProfile(editingProfileId,
+            profileNameField.getText().toString().trim(), provider,
             urlField.getText().toString(), model,
             temperatureField.getProgress() / 100f,
+            Integer.parseInt(maxInputTokensField.getText().toString().trim()),
             Integer.parseInt(maxTokensField.getText().toString().trim()),
+            THINKING_VALUES[Math.max(0, Math.min(thinkingField.getSelectedItemPosition(), THINKING_VALUES.length - 1))],
             selectedProtocol);
     }
 
@@ -526,8 +815,12 @@ public final class ApiSettingsActivity extends Activity {
         String typed = keyField.getText().toString().trim();
         if (!typed.isEmpty()) return typed;
         if (clearSavedKey != null && clearSavedKey.isChecked()) return "";
-        if (!config.hasSavedKey() || !profile.getBaseUrl().equals(config.readProfile().getBaseUrl())) return "";
-        return config.readKey();
+        for (ApiProfile stored : config.listProfiles()) {
+            if (stored.getId().equals(profile.getId()) && stored.getBaseUrl().equals(profile.getBaseUrl())) {
+                return config.readKey(profile.getId());
+            }
+        }
+        return "";
     }
 
     private void testApi() {
@@ -545,6 +838,7 @@ public final class ApiSettingsActivity extends Activity {
         }
         if (requestInProgress) return;
         final boolean testedAllowHttp = profile.usesHttps() || allowHttp.isChecked();
+        final boolean testedClearKey = clearSavedKey != null && clearSavedKey.isChecked() && token.isEmpty();
         setBusy(true, "正在测试连接…");
         final OpenAiCompatibleClient.Call call = new OpenAiCompatibleClient.Call();
         activeCall = call;
@@ -560,7 +854,7 @@ public final class ApiSettingsActivity extends Activity {
                         .setTitle("连接成功  ·  " + shortProtocol(profile))
                         .setMessage("服务已使用「" + profile.getModel() + "」返回有效内容。\n\n模型响应：\n"
                             + (answer.length() > 760 ? answer.substring(0, 760) + "…" : answer))
-                        .setPositiveButton("保存并启用 AI", (d, w) -> saveTestedProfile(profile, token, testedAllowHttp))
+                        .setPositiveButton("保存并启用 AI", (d, w) -> saveTestedProfile(profile, token, testedAllowHttp, testedClearKey))
                         .setNegativeButton("稍后保存", null)
                         .show();
                 });
@@ -683,12 +977,11 @@ public final class ApiSettingsActivity extends Activity {
         dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels - dp(42), dp(430)), -2);
     }
 
-    private void saveTestedProfile(ApiProfile profile, String token, boolean allowHttpForTestedProfile) {
+    private void saveTestedProfile(ApiProfile profile, String token, boolean allowHttpForTestedProfile, boolean clearSavedToken) {
         try {
-            config.save(profile, token, false, allowHttpForTestedProfile);
+            config.save(profile, token, clearSavedToken, allowHttpForTestedProfile);
             config.setOnlineEnabled(true);
-            Toast.makeText(this, "连接配置已安全保存并启用", Toast.LENGTH_SHORT).show();
-            finish();
+            showSavedProfile();
         } catch (Exception exception) {
             error(exception.getMessage() == null ? "配置保存失败。" : exception.getMessage());
         }
@@ -706,33 +999,49 @@ public final class ApiSettingsActivity extends Activity {
             requireHttpConsent(profile);
             config.save(profile, replacement, clearKey, allowHttp.isChecked());
             config.setOnlineEnabled(true);
-            Toast.makeText(this, "AI 工作台已就绪", Toast.LENGTH_SHORT).show();
-            finish();
+            showSavedProfile();
         } catch (Exception exception) {
             error(exception.getMessage() == null ? "保存失败，请检查 API 配置。" : exception.getMessage());
         }
     }
 
+    private void showSavedProfile() {
+        loadProfileIntoForm(config.readProfile());
+        hideKeyboard();
+        pageScroll.smoothScrollTo(0, 0);
+        Toast.makeText(this, "已保存并启用，可在配置列表中继续切换或编辑", Toast.LENGTH_SHORT).show();
+    }
+
     private void setBusy(boolean busy, String message) {
         requestInProgress = busy;
         providerField.setEnabled(!busy);
+        protocolField.setEnabled(!busy);
+        profileNameField.setEnabled(!busy);
         urlField.setEnabled(!busy);
         modelField.setEnabled(!busy);
         keyField.setEnabled(!busy);
-        temperatureField.setEnabled(!busy);
+        maxInputTokensField.setEnabled(!busy);
         maxTokensField.setEnabled(!busy);
+        thinkingField.setEnabled(!busy);
+        temperatureField.setEnabled(!busy);
         allowHttp.setEnabled(!busy);
+        browseProfilesButton.setEnabled(!busy);
+        newProfileButton.setEnabled(!busy);
+        if (deleteProfileButton != null) deleteProfileButton.setEnabled(!busy && isPersistedProfile(editingProfileId));
         if (clearSavedKey != null) clearSavedKey.setEnabled(!busy);
         testButton.setEnabled(!busy);
         saveButton.setEnabled(!busy);
         fetchButton.setEnabled(!busy);
         fetchButton.setText(busy && message != null && message.contains("获取") ? "◌  正在读取" : "⌕  获取模型");
         fetchButton.setTextColor(busy ? MUTED : LIME);
-        protocolChatCard.setClickable(!busy);
-        protocolResponsesCard.setClickable(!busy);
         testButton.setText(busy ? message : "连接测试");
         testButton.setTextColor(busy ? MUTED : TEXT);
         saveButton.setAlpha(busy ? 0.55f : 1f);
+    }
+
+    private boolean isPersistedProfile(String profileId) {
+        for (ApiProfile profile : config.listProfiles()) if (profile.getId().equals(profileId)) return true;
+        return false;
     }
 
     private void playEntrance(LinearLayout content) {
@@ -837,10 +1146,17 @@ public final class ApiSettingsActivity extends Activity {
     }
 
     private static String formatTemperature(float value) { return String.format(Locale.US, "%.2f", value); }
-    private static String shortProtocol(ApiProfile profile) { return profile.usesResponsesProtocol() ? "Responses" : "Chat Completions"; }
+    private static String shortProtocol(ApiProfile profile) { return protocolShort(profile); }
+    private static String protocolShort(ApiProfile profile) {
+        if (profile.usesResponsesProtocol()) return "Responses";
+        if (profile.usesAnthropicProtocol()) return "Anthropic Messages";
+        if (profile.usesGeminiProtocol()) return "Gemini GenerateContent";
+        return "Chat Completions";
+    }
 
     @Override protected void onDestroy() {
         if (activeCall != null) activeCall.cancel();
+        if (profileBrowserDialog != null) profileBrowserDialog.dismiss();
         executor.shutdownNow();
         super.onDestroy();
     }
