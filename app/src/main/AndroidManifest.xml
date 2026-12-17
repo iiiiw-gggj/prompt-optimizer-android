@@ -9,7 +9,7 @@
         android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="${allowCleartextTraffic}">
         <activity
             android:name=".ApiSettingsActivity"
             android:exported="false"

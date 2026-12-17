@@ -136,6 +136,39 @@ public final class ApiProfile {
 
     public boolean usesHttps() { return baseUrl.regionMatches(true, 0, "https://", 0, 8); }
 
+    /** True only for loopback and literal private/link-local IP addresses; no DNS lookup is performed. */
+    public boolean isHttpHostLocalOrPrivate() {
+        if (usesHttps()) return false;
+        String host = URI.create(baseUrl).getHost();
+        if (host == null) return false;
+        if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
+        String normalized = host.toLowerCase(Locale.ROOT);
+        if ("localhost".equals(normalized) || normalized.endsWith(".localhost")
+            || normalized.endsWith(".local")) return true;
+        if (normalized.indexOf(':') >= 0) {
+            return normalized.equals("::1") || normalized.startsWith("fc")
+                || normalized.startsWith("fd") || normalized.startsWith("fe8")
+                || normalized.startsWith("fe9") || normalized.startsWith("fea")
+                || normalized.startsWith("feb");
+        }
+        String[] octets = normalized.split("\\.", -1);
+        if (octets.length != 4) return false;
+        int[] values = new int[4];
+        try {
+            for (int i = 0; i < octets.length; i++) {
+                if (octets[i].isEmpty() || (octets[i].length() > 1 && octets[i].charAt(0) == '+')) return false;
+                values[i] = Integer.parseInt(octets[i]);
+                if (values[i] < 0 || values[i] > 255) return false;
+            }
+        } catch (NumberFormatException invalidAddress) {
+            return false;
+        }
+        return values[0] == 10 || values[0] == 127
+            || (values[0] == 172 && values[1] >= 16 && values[1] <= 31)
+            || (values[0] == 192 && values[1] == 168)
+            || (values[0] == 169 && values[1] == 254);
+    }
+
     public static String normalizeBaseUrl(String rawUrl) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
             throw new IllegalArgumentException("请输入 API Base URL。");

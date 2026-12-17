@@ -10,9 +10,24 @@ android {
         applicationId 'com.sent.promptoptimizer'
         minSdk 26
         targetSdk 34
-        versionCode 5
-        versionName '2.2.0'
+        versionCode 6
+        versionName '2.2.1'
         testInstrumentationRunner 'com.sent.promptoptimizer.FeatureSmokeInstrumentation'
+        manifestPlaceholders = [allowCleartextTraffic: 'false']
+    }
+
+    buildTypes {
+        debug {
+            manifestPlaceholders = [allowCleartextTraffic: 'true']
+        }
+        release {
+            debuggable false
+            manifestPlaceholders = [allowCleartextTraffic: 'false']
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     compileOptions {

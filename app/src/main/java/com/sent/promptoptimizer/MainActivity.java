@@ -44,6 +44,16 @@ public final class MainActivity extends Activity {
     private static final int TEXT = Color.rgb(237, 239, 230);
     private static final int MUTED = Color.rgb(147, 159, 145);
     private static final int QUIET = Color.rgb(100, 114, 100);
+    private static final String STATE_INPUT = "main_input_draft";
+    private static final String STATE_SCENARIO = "main_selected_scenario";
+    private static final String STATE_STYLE = "main_selected_style";
+    private static final String STATE_OUTPUT = "main_current_output";
+    private static final String STATE_RESULT_VISIBLE = "main_result_visible";
+    private static final String STATE_RESULT_LABEL = "main_result_label";
+    private static final String STATE_INPUT_SELECTION_START = "main_input_selection_start";
+    private static final String STATE_INPUT_SELECTION_END = "main_input_selection_end";
+    private static final String STATE_SCROLL_Y = "main_scroll_y";
+    private static final int MAX_SAVED_OUTPUT_CHARS = 100000;
 
     private EditText input;
     private TextView counter;
@@ -76,7 +86,13 @@ public final class MainActivity extends Activity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         apiConfig = new ApiConfigStore(getApplicationContext());
         history = new HistoryRepository(getApplicationContext());
+        if (savedInstanceState != null) {
+            selectedScenario = validIndex(savedInstanceState.getInt(STATE_SCENARIO, 0), PromptOptimizer.getScenarios().size());
+            selectedStyle = validIndex(savedInstanceState.getInt(STATE_STYLE, 0), PromptOptimizer.getStyles().size());
+            currentOutput = savedInstanceState.getString(STATE_OUTPUT, "");
+        }
         setContentView(buildPage());
+        if (savedInstanceState != null) restoreSavedState(savedInstanceState);
     }
 
     private View buildPage() {
@@ -211,14 +227,21 @@ public final class MainActivity extends Activity {
             | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
             | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(PromptOptimizer.MAX_INPUT_LENGTH)});
-        editorCard.addView(input, new LinearLayout.LayoutParams(-1, -2));
+        boolean landscape = getResources().getConfiguration().orientation
+            == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        int editorHeight = dp(landscape ? 116 : 156);
+        input.setMinHeight(dp(landscape ? 108 : 144));
+        input.setFilters(new android.text.InputFilter[]{(source, start, end, dest, dstart, dend) ->
+            PromptText.filterToCodePointLimit(source, start, end, dest, dstart, dend,
+                PromptOptimizer.MAX_INPUT_LENGTH)});
+        editorCard.addView(input, new LinearLayout.LayoutParams(-1, editorHeight));
         scrollContent.addView(editorCard, params(-1, -2, 0, 0, 0, 23));
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
-                counter.setText(s.length() + " / " + PromptOptimizer.MAX_INPUT_LENGTH);
-                counter.setTextColor(s.length() >= PromptOptimizer.MAX_INPUT_LENGTH - 100 ? LIME : QUIET);
+                int length = PromptText.codePointCount(s);
+                counter.setText(length + " / " + PromptOptimizer.MAX_INPUT_LENGTH);
+                counter.setTextColor(length >= PromptOptimizer.MAX_INPUT_LENGTH - 100 ? LIME : QUIET);
             }
             @Override public void afterTextChanged(Editable s) {}
         });
@@ -473,6 +496,7 @@ public final class MainActivity extends Activity {
             return;
         }
         hideKeyboard();
+        clearResult();
         try {
             PromptOptimizer.getScenario(selectedScenario);
             PromptOptimizer.getStyle(selectedStyle);
@@ -497,6 +521,14 @@ public final class MainActivity extends Activity {
         final PromptOptimizer.Style style = PromptOptimizer.getStyle(selectedStyle);
         try {
             profile = apiConfig.readProfile();
+            if (!profile.usesHttps()) {
+                if (!profile.isHttpHostLocalOrPrivate()) {
+                    throw new IllegalStateException("明文 HTTP 仅允许 localhost、.local 或私有网段地址，请改用 HTTPS 或本机/局域网服务。");
+                }
+                if (!apiConfig.isHttpAllowed(profile.getId())) {
+                    throw new IllegalStateException("该模型配置尚未确认本地 HTTP 连接，请在 API 设置中重新确认。");
+                }
+            }
             token = apiConfig.readKey();
         } catch (RuntimeException exception) {
             input.setError(exception.getMessage());
@@ -813,7 +845,7 @@ public final class MainActivity extends Activity {
                     Toast.makeText(this, "优化记录已清空", Toast.LENGTH_SHORT).show();
                 })
                 .show();
-        showDialog("☷  优化记录", "最近的提示词保存在这台设备上 · 最多 20 条", list,
+        showDialog("☷  优化记录", "最多 20 条 · 保存在此设备的应用私有存储，未加密；可逐条删除或清空", list,
             clear == null ? null : "清空", clear);
     }
 
@@ -973,6 +1005,63 @@ public final class MainActivity extends Activity {
 
     private int dp(float value) {
         return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private void clearResult() {
+        currentOutput = "";
+        if (resultText != null) resultText.setText("");
+        if (resultCard != null) {
+            resultCard.animate().cancel();
+            resultCard.setAlpha(1f);
+            resultCard.setTranslationY(0f);
+            resultCard.setScaleX(1f);
+            resultCard.setScaleY(1f);
+            resultCard.setVisibility(View.GONE);
+        }
+    }
+
+    private void restoreSavedState(Bundle state) {
+        String draft = state.getString(STATE_INPUT, "");
+        input.setText(draft);
+        int textLength = input.length();
+        int selectionStart = Math.max(0, Math.min(state.getInt(STATE_INPUT_SELECTION_START, textLength), textLength));
+        int selectionEnd = Math.max(0, Math.min(state.getInt(STATE_INPUT_SELECTION_END, selectionStart), textLength));
+        input.setSelection(selectionStart, selectionEnd);
+        if (!currentOutput.isEmpty() && state.getBoolean(STATE_RESULT_VISIBLE, false)) {
+            resultText.setText(currentOutput);
+            ((TextView) resultCard.getTag()).setText(state.getString(STATE_RESULT_LABEL, "优化结果"));
+            resultCard.setVisibility(View.VISIBLE);
+        } else {
+            clearResult();
+        }
+        int scrollY = Math.max(0, state.getInt(STATE_SCROLL_Y, 0));
+        pageScroll.post(() -> pageScroll.scrollTo(0, scrollY));
+        refreshScenarioChips();
+        refreshStyleCards(styleCards);
+    }
+
+    private static int validIndex(int index, int count) {
+        return index >= 0 && index < count ? index : 0;
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        if (input != null) {
+            outState.putString(STATE_INPUT, input.getText() == null ? "" : input.getText().toString());
+            outState.putInt(STATE_INPUT_SELECTION_START, input.getSelectionStart());
+            outState.putInt(STATE_INPUT_SELECTION_END, input.getSelectionEnd());
+        }
+        outState.putInt(STATE_SCENARIO, selectedScenario);
+        outState.putInt(STATE_STYLE, selectedStyle);
+        String savedOutput = currentOutput.length() <= MAX_SAVED_OUTPUT_CHARS ? currentOutput : "";
+        outState.putString(STATE_OUTPUT, savedOutput);
+        outState.putBoolean(STATE_RESULT_VISIBLE, !savedOutput.isEmpty()
+            && resultCard != null && resultCard.getVisibility() == View.VISIBLE);
+        if (resultCard != null && resultCard.getTag() instanceof TextView) {
+            outState.putString(STATE_RESULT_LABEL, ((TextView) resultCard.getTag()).getText().toString());
+        }
+        if (pageScroll != null) outState.putInt(STATE_SCROLL_Y, pageScroll.getScrollY());
+        super.onSaveInstanceState(outState);
     }
 
     @Override

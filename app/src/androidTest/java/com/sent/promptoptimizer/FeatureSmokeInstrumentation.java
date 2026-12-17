@@ -45,6 +45,7 @@ public final class FeatureSmokeInstrumentation extends Instrumentation {
         try {
             smokeMigration();
             smokeUiAndProtocols();
+            smokeMainRotationAndLandscape();
             result.putString("stream", "\nPASS: " + checks.size() + " device checks\n" + String.join("\n", checks) + "\n");
             result.putInt("passed", checks.size());
             finish(Activity.RESULT_OK, result);
@@ -130,7 +131,7 @@ public final class FeatureSmokeInstrumentation extends Instrumentation {
                 names[i] + ": authenticated model catalogue over emulator HTTP");
             String answer = OpenAiCompatibleClient.generate(saved, config.readKey(), "设备端四协议测试 ✨",
                 PromptOptimizer.getScenario(0), PromptOptimizer.getStyle(0));
-            require(answer.contains("Mock AI 2.2.0") && answer.contains("设备端四协议测试 ✨"),
+            require(answer.contains("Mock AI 2.2.1") && answer.contains("设备端四协议测试 ✨"),
                 names[i] + ": UTF-8 SSE generation over emulator HTTP");
         }
         main(() -> invoke(settings, "testApi"));
@@ -202,6 +203,93 @@ public final class FeatureSmokeInstrumentation extends Instrumentation {
         waitForIdleSync();
         require(config.isOnlineEnabled() && config.getActiveProfileId().equals(ids.get(1)), "Home model chooser switches to the selected saved configuration");
         main(() -> home.finish());
+    }
+
+    private void smokeMainRotationAndLandscape() throws Exception {
+        MainActivity current = (MainActivity) startActivitySync(new Intent(getTargetContext(), MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP));
+        final MainActivity initialActivity = current;
+        int originalOrientation = current.getResources().getConfiguration().orientation;
+        int returnOrientation = originalOrientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        try {
+            main(() -> {
+                EditText input = (EditText) getField(initialActivity, "input");
+                input.setText("ROTATION-DRAFT-ALPHA 😀");
+                input.setSelection(input.length());
+                setField(initialActivity, "selectedScenario", 4);
+                setField(initialActivity, "selectedStyle", 2);
+                invoke(initialActivity, "updateScenarioViews");
+                invoke(initialActivity, "updateStyleViews");
+                setField(initialActivity, "currentOutput", "ROTATION-RESULT-OMEGA");
+                ((TextView) getField(initialActivity, "resultText")).setText("ROTATION-RESULT-OMEGA");
+                android.widget.LinearLayout result = (android.widget.LinearLayout) getField(initialActivity, "resultCard");
+                ((TextView) result.getTag()).setText("由「数据分析 · 深度思考」生成 · 测试");
+                result.setVisibility(View.VISIBLE);
+            });
+            waitForIdleSync();
+
+            int requestedLandscape = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+            ActivityMonitor landscapeMonitor = addMonitor(MainActivity.class.getName(), null, false);
+            MainActivity beforeLandscape = current;
+            main(() -> beforeLandscape.setRequestedOrientation(requestedLandscape));
+            current = (MainActivity) landscapeMonitor.waitForActivityWithTimeout(10000);
+            removeMonitor(landscapeMonitor);
+            require(current != null, "Landscape transition recreates the main activity");
+            waitForIdleSync();
+            Thread.sleep(250);
+            assertRestoredMainState(current, true);
+
+            ActivityMonitor portraitMonitor = addMonitor(MainActivity.class.getName(), null, false);
+            MainActivity beforePortrait = current;
+            main(() -> beforePortrait.setRequestedOrientation(returnOrientation));
+            current = (MainActivity) portraitMonitor.waitForActivityWithTimeout(10000);
+            removeMonitor(portraitMonitor);
+            require(current != null, "Returning to portrait recreates the main activity");
+            waitForIdleSync();
+            assertRestoredMainState(current, false);
+        } finally {
+            MainActivity ending = current != null ? current : initialActivity;
+            if (!ending.isFinishing()) {
+                main(() -> {
+                    ending.setRequestedOrientation(returnOrientation);
+                    ending.finish();
+                });
+            }
+            waitForIdleSync();
+        }
+    }
+
+    private void assertRestoredMainState(MainActivity activity, boolean landscape) throws Exception {
+        final String[] inputValue = new String[1];
+        final String[] counterValue = new String[1];
+        final String[] outputValue = new String[1];
+        final int[] scenario = new int[1];
+        final int[] style = new int[1];
+        final int[] editorHeight = new int[1];
+        final int[] resultVisibility = new int[1];
+        main(() -> {
+            EditText input = (EditText) getField(activity, "input");
+            inputValue[0] = input.getText().toString();
+            counterValue[0] = ((TextView) getField(activity, "counter")).getText().toString();
+            outputValue[0] = ((TextView) getField(activity, "resultText")).getText().toString();
+            scenario[0] = (int) getField(activity, "selectedScenario");
+            style[0] = (int) getField(activity, "selectedStyle");
+            editorHeight[0] = input.getHeight();
+            resultVisibility[0] = ((View) getField(activity, "resultCard")).getVisibility();
+        });
+        require("ROTATION-DRAFT-ALPHA 😀".equals(inputValue[0]), "Input draft and emoji survive activity recreation");
+        require(counterValue[0].startsWith(PromptText.codePointCount("ROTATION-DRAFT-ALPHA 😀")
+            + " / " + PromptOptimizer.MAX_INPUT_LENGTH),
+            "Input counter uses Unicode code-point units after restoration");
+        require(scenario[0] == 4 && style[0] == 2, "Selected scenario and style survive activity recreation");
+        require("ROTATION-RESULT-OMEGA".equals(outputValue[0]) && resultVisibility[0] == View.VISIBLE,
+            "Current result card survives activity recreation");
+        if (landscape) {
+            float density = activity.getResources().getDisplayMetrics().density;
+            require(editorHeight[0] >= (int) (100 * density), "Landscape editor keeps a usable minimum height");
+        }
     }
 
     private static View findWidget(View view, Class<?> type) {

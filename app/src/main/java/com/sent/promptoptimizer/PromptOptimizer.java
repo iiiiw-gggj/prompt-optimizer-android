@@ -69,10 +69,10 @@ public final class PromptOptimizer {
         }
         Scenario scenario = getScenario(scenarioIndex);
         Style style = getStyle(styleIndex);
-        String task = normalize(rawInput);
-        if (task.codePointCount(0, task.length()) > MAX_INPUT_LENGTH) {
+        if (PromptText.codePointCount(rawInput) > MAX_INPUT_LENGTH) {
             throw new IllegalArgumentException("内容有点长，最多支持 " + MAX_INPUT_LENGTH + " 个字符。" );
         }
+        String task = normalize(rawInput);
 
         List<String> checks = new ArrayList<>(scenario.checks);
         checks.addAll(style.checks);

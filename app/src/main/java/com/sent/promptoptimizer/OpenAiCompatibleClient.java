@@ -309,6 +309,7 @@ public final class OpenAiCompatibleClient {
     public static String generate(ApiProfile profile, String token, String original,
                                   PromptOptimizer.Scenario scenario, PromptOptimizer.Style style, Call call)
         throws IOException {
+        ensureHttpHostAllowed(profile);
         String task = PromptOptimizer.normalize(original);
         if (task.isEmpty()) throw new IllegalArgumentException("先写下你想优化的内容。");
         String secret = validateSecret(token);
@@ -323,9 +324,20 @@ public final class OpenAiCompatibleClient {
 
     /** Reads the provider's standard GET /models catalogue using the supplied profile URL and key. */
     public static List<String> fetchModels(ApiProfile profile, String token, Call call) throws IOException {
+        ensureHttpHostAllowed(profile);
         String secret = validateSecret(token);
         String response = execute("GET", profile.getModelsUrl(), profile, secret, null, call);
         return parseModels(response);
+    }
+
+    private static void ensureHttpHostAllowed(ApiProfile profile) throws IOException {
+        if (profile == null) return;
+        if (!BuildConfig.DEBUG && !profile.usesHttps()) {
+            throw new IOException("正式版仅支持 HTTPS；请在 API 设置中将服务地址改为 HTTPS。");
+        }
+        if (!profile.usesHttps() && !profile.isHttpHostLocalOrPrivate()) {
+            throw new IOException("明文 HTTP 仅允许 localhost、.local 或私有网段地址；请改用 HTTPS 或本机/局域网服务。");
+        }
     }
 
     private static String validateSecret(String token) {

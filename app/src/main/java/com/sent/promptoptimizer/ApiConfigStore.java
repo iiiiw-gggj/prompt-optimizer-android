@@ -124,8 +124,11 @@ public final class ApiConfigStore {
 
     public synchronized void save(ApiProfile profile, String replacementKey, boolean clearKey, boolean allowHttp) {
         if (profile == null) throw new IllegalArgumentException("模型配置无效。");
-        if (!profile.usesHttps() && !allowHttp) {
-            throw new IllegalArgumentException("使用 HTTP 前，请勾选可信本地服务确认。");
+        if (!profile.usesHttps()) {
+            if (!profile.isHttpHostLocalOrPrivate()) {
+                throw new IllegalArgumentException("明文 HTTP 仅允许 localhost、.local 或私有网段地址，请改用 HTTPS 或本机/局域网服务。");
+            }
+            if (!allowHttp) throw new IllegalArgumentException("使用 HTTP 前，请勾选可信本地服务确认。");
         }
         String nextKey = replacementKey == null ? "" : replacementKey.trim();
         validateKey(nextKey);

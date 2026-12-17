@@ -1,4 +1,4 @@
-"""Local-only API fixture used to smoke-test Prompt Notes 2.2.0.
+"""Local-only API fixture used to smoke-test Prompt Notes 2.2.1.
 
 Run from a desktop with Python 3:
   python tests/mock_openai.py
@@ -11,7 +11,7 @@ or credentials. Gemini profiles use the same host with the /v1beta prefix.
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 
-HOST = "0.0.0.0"
+HOST = "127.0.0.1"
 PORT = 18765
 MODEL = "mock-native-2.0"
 ANTHROPIC_MODEL = "mock-claude"
@@ -19,7 +19,7 @@ GEMINI_MODEL = "mock-gemini"
 
 
 class MockOpenAiHandler(BaseHTTPRequestHandler):
-    server_version = "PromptNotesMock/2.2.0"
+    server_version = "PromptNotesMock/2.2.1"
 
     def log_message(self, _format, *args):
         # Do not emit HTTP request paths, headers, prompt text, or API credentials.
@@ -143,7 +143,7 @@ class MockOpenAiHandler(BaseHTTPRequestHandler):
                 messages = request.get("messages", [])
                 user_text = next((item.get("content", "") for item in messages if item.get("role") == "user"), "")
             prompt = (
-                "【本地 Mock AI 2.2.0 · 已通过真实 HTTP SSE 接口生成】\n\n"
+                "【本地 Mock AI 2.2.1 · 已通过真实 HTTP SSE 接口生成】\n\n"
                 "## 改写后的提示词\n"
                 f"{user_text}\n\n"
                 "## 已验证\n"

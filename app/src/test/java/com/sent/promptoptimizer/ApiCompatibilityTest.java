@@ -68,6 +68,27 @@ public final class ApiCompatibilityTest {
         assertEquals("自定义兼容 API", ApiProfile.providerFor("https://ai.example.com/v2"));
     }
 
+    @Test public void limitsCleartextHttpHostsToLocalAndPrivateAddresses() throws Exception {
+        assertTrue(profile("http://localhost:18765/v1", "model", 0.5f, 128).isHttpHostLocalOrPrivate());
+        assertTrue(profile("http://mock.local:18765/v1", "model", 0.5f, 128).isHttpHostLocalOrPrivate());
+        assertTrue(profile("http://10.0.2.2:18765/v1", "model", 0.5f, 128).isHttpHostLocalOrPrivate());
+        assertTrue(profile("http://172.31.4.8/v1", "model", 0.5f, 128).isHttpHostLocalOrPrivate());
+        assertTrue(profile("http://192.168.1.20/v1", "model", 0.5f, 128).isHttpHostLocalOrPrivate());
+        assertTrue(profile("http://[fd00::1]:8080/v1", "model", 0.5f, 128).isHttpHostLocalOrPrivate());
+        assertFalse(profile("http://172.32.1.1/v1", "model", 0.5f, 128).isHttpHostLocalOrPrivate());
+        assertFalse(profile("http://api.example.com/v1", "model", 0.5f, 128).isHttpHostLocalOrPrivate());
+        assertFalse(profile("https://api.example.com/v1", "model", 0.5f, 128).isHttpHostLocalOrPrivate());
+
+        ApiProfile publicHttp = profile("http://public.example.invalid/v1", "model", 0.5f, 128);
+        try {
+            OpenAiCompatibleClient.generate(publicHttp, "fixture-key", "input",
+                PromptOptimizer.getScenario(0), PromptOptimizer.getStyle(0));
+            fail("Public HTTP endpoints must be rejected before network access");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("明文 HTTP 仅允许"));
+        }
+    }
+
     @Test public void rejectsUnsafeOrMalformedConnectionProfiles() {
         assertInvalid(() -> profile("", "model", 0.7f, 128));
         assertInvalid(() -> profile("file://server/models", "model", 0.7f, 128));

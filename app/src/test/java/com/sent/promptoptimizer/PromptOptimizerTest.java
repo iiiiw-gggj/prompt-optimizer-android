@@ -63,6 +63,15 @@ public final class PromptOptimizerTest {
     }
 
     @Test
+    public void appliesInputLimitByUnicodeCodePoint() {
+        String exactEmojiLimit = "😀".repeat(PromptOptimizer.MAX_INPUT_LENGTH);
+        assertEquals(PromptOptimizer.MAX_INPUT_LENGTH,
+            PromptText.codePointCount(PromptOptimizer.normalize(exactEmojiLimit)));
+        PromptOptimizer.optimize(exactEmojiLimit, 0, 0);
+        assertIllegalArgument(() -> PromptOptimizer.optimize(exactEmojiLimit + "🔥", 0, 0));
+    }
+
+    @Test
     public void rejectsMissingOrInvalidScenarioAndStyle() {
         assertIllegalArgument(() -> PromptOptimizer.optimize(null, 0, 0));
         assertIllegalArgument(() -> PromptOptimizer.optimize("hello", 99, 0));

@@ -169,7 +169,7 @@ public final class ApiSettingsActivity extends Activity {
         addGenerationCard(content);
 
         allowHttp = new CheckBox(this);
-        allowHttp.setText("我确认 HTTP 明文连接仅用于可信的本机或局域网 AI 服务");
+        allowHttp.setText("我确认本地 HTTP 会明文传输提示词和 API Key，仅用于可信的本机或局域网服务");
         allowHttp.setTextColor(MUTED);
         allowHttp.setTextSize(11);
         allowHttp.setLineSpacing(dp(3), 1f);
@@ -790,6 +790,12 @@ public final class ApiSettingsActivity extends Activity {
         String value = urlField.getText().toString().trim();
         boolean http = value.regionMatches(true, 0, "http://", 0, 7);
         allowHttp.setVisibility(http ? View.VISIBLE : View.GONE);
+        allowHttp.setEnabled(BuildConfig.DEBUG);
+        if (http && !BuildConfig.DEBUG) {
+            allowHttp.setText("正式版仅支持 HTTPS；本地 HTTP 仅在 debug 构建中开放");
+        } else {
+            allowHttp.setText("我确认本地 HTTP 会明文传输提示词和 API Key，仅用于可信的本机或局域网服务");
+        }
         if (!http) allowHttp.setChecked(false);
     }
 
@@ -908,7 +914,14 @@ public final class ApiSettingsActivity extends Activity {
     }
 
     private void requireHttpConsent(ApiProfile profile) {
-        if (!profile.usesHttps() && (allowHttp == null || !allowHttp.isChecked())) {
+        if (profile.usesHttps()) return;
+        if (!BuildConfig.DEBUG) {
+            throw new IllegalArgumentException("正式版仅支持 HTTPS；本地 HTTP 仅在 debug 构建中开放。");
+        }
+        if (!profile.isHttpHostLocalOrPrivate()) {
+            throw new IllegalArgumentException("明文 HTTP 仅允许 localhost、.local 或私有网段地址，请改用 HTTPS 或本机/局域网服务。");
+        }
+        if (allowHttp == null || !allowHttp.isChecked()) {
             throw new IllegalArgumentException("本地 HTTP 服务需要先勾选连接确认。");
         }
     }
