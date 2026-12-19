@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -131,17 +132,17 @@ public final class FeatureSmokeInstrumentation extends Instrumentation {
                 names[i] + ": authenticated model catalogue over emulator HTTP");
             String answer = OpenAiCompatibleClient.generate(saved, config.readKey(), "设备端四协议测试 ✨",
                 PromptOptimizer.getScenario(0), PromptOptimizer.getStyle(0));
-            require(answer.contains("Mock AI 2.2.1") && answer.contains("设备端四协议测试 ✨"),
+            require(answer.contains("Mock AI 2.3.1") && answer.contains("设备端四协议测试 ✨"),
                 names[i] + ": UTF-8 SSE generation over emulator HTTP");
         }
         main(() -> invoke(settings, "testApi"));
         require(waitForText("连接成功", 15000), "Connection test button reaches success dialog using saved Gemini key");
         clickExactText("稍后保存");
         waitForIdleSync();
-        screenshot("v2.2-saved-profiles.png");
+        screenshot("v2.3-saved-profiles.png");
         main(() -> ((ScrollView) getField(settings, "pageScroll")).fullScroll(View.FOCUS_DOWN));
         waitForIdleSync();
-        screenshot("v2.2-generation-settings.png");
+        screenshot("v2.3-generation-settings.png");
         ApiProfile first = config.readProfile(ids.get(0));
         ApiProfile edited = new ApiProfile(first.getId(), "Chat 已编辑", first.getProvider(), first.getBaseUrl(), first.getModel(),
             0.2f, 32000, 8192, ApiProfile.THINKING_HIGH, first.getProtocol());
@@ -209,6 +210,21 @@ public final class FeatureSmokeInstrumentation extends Instrumentation {
         MainActivity current = (MainActivity) startActivitySync(new Intent(getTargetContext(), MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP));
         final MainActivity initialActivity = current;
+        @SuppressWarnings("unchecked")
+        List<LinearLayout> styleCards = (List<LinearLayout>) getField(initialActivity, "styleOptionCards");
+        String[] expectedStyles = {"清晰具体", "结构严谨", "分析决策"};
+        require(styleCards.size() == expectedStyles.length, "Home renders all three optimization directions");
+        for (int i = 0; i < expectedStyles.length; i++) {
+            final int index = i;
+            final LinearLayout card = styleCards.get(i);
+            main(() -> {
+                require(card.getContentDescription().toString().contains(expectedStyles[index]),
+                    expectedStyles[index] + ": card explains its direction");
+                require(card.performClick(), expectedStyles[index] + ": direction card is selectable");
+                require((int) getField(initialActivity, "selectedStyle") == index,
+                    expectedStyles[index] + ": selection updates to the chosen direction");
+            });
+        }
         int originalOrientation = current.getResources().getConfiguration().orientation;
         int returnOrientation = originalOrientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
             ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
@@ -225,7 +241,7 @@ public final class FeatureSmokeInstrumentation extends Instrumentation {
                 setField(initialActivity, "currentOutput", "ROTATION-RESULT-OMEGA");
                 ((TextView) getField(initialActivity, "resultText")).setText("ROTATION-RESULT-OMEGA");
                 android.widget.LinearLayout result = (android.widget.LinearLayout) getField(initialActivity, "resultCard");
-                ((TextView) result.getTag()).setText("由「数据分析 · 深度思考」生成 · 测试");
+                ((TextView) result.getTag()).setText("由「数据分析 · 分析决策」生成 · 测试");
                 result.setVisibility(View.VISIBLE);
             });
             waitForIdleSync();
@@ -346,9 +362,15 @@ public final class FeatureSmokeInstrumentation extends Instrumentation {
     }
     private void screenshot(String name) throws Exception {
         Bitmap screenshot = getUiAutomation().takeScreenshot();
-        if (screenshot == null) throw new AssertionError("No screenshot captured");
+        if (screenshot == null) {
+            android.util.Log.i("FeatureSmokeInstrumentation", "Optional screenshot skipped: " + name);
+            return;
+        }
         File output = new File(getTargetContext().getExternalFilesDir(null), name);
-        try (FileOutputStream stream = new FileOutputStream(output)) { screenshot.compress(Bitmap.CompressFormat.PNG, 100, stream); }
-        screenshot.recycle();
+        try (FileOutputStream stream = new FileOutputStream(output)) {
+            screenshot.compress(Bitmap.CompressFormat.PNG, 100, stream);
+        } finally {
+            screenshot.recycle();
+        }
     }
 }

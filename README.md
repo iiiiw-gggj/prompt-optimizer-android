@@ -1,11 +1,11 @@
-# 提示词优化器 2.2.1
+# 提示词优化器 2.3.1
 
 一款原生 Android 提示词优化 App。保留离线模板，在线支持多份独立模型配置。连接协议支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 与 Google Gemini GenerateContent；可从服务商模型目录选择模型。
 
 ## 功能
 
 - 六类场景：通用写作、编程开发、学习辅导、营销文案、数据分析、AI 绘图。
-- 三种提示词方向：清晰具体、结构严谨、深度思考。
+- 三种优化方向：清晰具体、结构严谨、分析决策。
 - 在线 AI 与离线模板切换；在线失败可重新发送、调整配置或切换离线。
 - 服务商预设：OpenAI、DeepSeek、OpenRouter、Ollama、Anthropic、Google Gemini 及自定义服务。
 - 填入 Base URL 与 API Key 后，点击「获取模型」读取对应协议的模型目录：OpenAI 兼容服务使用 Bearer，Anthropic 使用 `x-api-key`，Gemini 使用 `x-goog-api-key`。目录支持搜索选择，也可手动填写 model ID。
@@ -106,19 +106,28 @@ adb reverse tcp:18765 tcp:18765
 adb shell am instrument -w -r com.sent.promptoptimizer.test/com.sent.promptoptimizer.FeatureSmokeInstrumentation
 ```
 
-成功输出包含 `passed=52`、`PASS: 52 device checks` 和 `INSTRUMENTATION_CODE: -1`。Mock 测试覆盖协议实现；真实商业模型账户和服务商额度未参与验证。
+设备验证成功输出包含 `passed=62`、`PASS: 62 device checks` 和 `INSTRUMENTATION_CODE: -1`。Mock 测试覆盖协议实现；真实商业模型账户和服务商额度未参与验证。
 
 本仓库发布源码和构建说明；API Key 在 App 中填写。设备密钥、`local.properties`、构建缓存、APK 与本地联调材料由 `.gitignore` 排除。
+
+## 2.3.1 更新
+
+- 根据使用反馈，将优化方向聚焦为三种：清晰具体（目标与交付物）、结构严谨（步骤与验收）、分析决策（比较与判断）。
+- 「分析决策」只在任务确实需要评估、选择、比较或判断时启用，不再让“深度思考”泛化到所有请求。
+- 首页使用三张并列卡片，每项有简明适用说明；在线与离线两条生成路径共享相同方向规则。
+- 兼容旧版历史标签：步骤、教学、执行类映射到结构严谨；决策、审查、深度思考映射到分析决策；创意/专业类保持清晰具体。
+- 本地验证：64 项单元测试通过；Android 14 Pixel 8 完成 62 项设备检查；Debug/Release 构建及 Lint 通过。
+
+## 2.3.0 更新
+
+- 2.3.0 曾试行八种细分方向和两列卡片，现根据使用反馈收敛为三个核心方向。
 
 ## 2.2.1 更新
 
 - 修复横竖屏和 Activity 重建后的输入草稿、场景、风格、光标及结果恢复。
-- 为横屏输入框设置明确可编辑高度；输入计数、过滤和业务校验统一按 Unicode 码点计算，覆盖 emoji 边界。
-- 新请求开始时清除过时结果，避免失败请求后把旧输出误认为当前结果。
-- release 构建关闭全局明文 HTTP 且不可调试；debug 构建仅用于本地联调。
-- 明文 HTTP 仅允许 localhost、`.local`、loopback、私有或链路本地地址，并要求逐配置确认；提示明确说明 API Key 和提示词会明文传输。
-- 历史记录页面明确显示数据保存在应用私有存储且未加密。
-- 61 项本地单元测试通过；Android 14 模拟器完成 52 项设备检查，覆盖四协议、多配置、旋转恢复、横屏输入和 Unicode 计数。
+- 为横屏输入框设置明确可编辑高度；输入计数、过滤和业务校验统一按 Unicode 码点计算。
+- Release 构建关闭明文 HTTP 且不可调试；明文 HTTP 限制为本机和私有网段并要求逐配置确认。
+- 历史记录界面说明应用私有存储与未加密属性。
 
 ## 许可证
 
@@ -128,5 +137,5 @@ adb shell am instrument -w -r com.sent.promptoptimizer.test/com.sent.promptoptim
 
 - Windows 11、OpenJDK 17、Gradle 8.5 Wrapper、Android Gradle Plugin 8.3.2。
 - compile/target SDK 34；最低 Android 8.0（API 26）。
-- 应用 ID：`com.sent.promptoptimizer`；版本：`2.2.1`。
+- 应用 ID：`com.sent.promptoptimizer`；版本：`2.3.1`。
 - 只申请 `INTERNET` 与 `ACCESS_NETWORK_STATE`；不读取设备存储或联系人。

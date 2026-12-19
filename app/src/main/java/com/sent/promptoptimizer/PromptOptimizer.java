@@ -28,11 +28,15 @@ public final class PromptOptimizer {
 
     public static final class Style {
         public final String name;
+        public final String icon;
+        public final String summary;
         public final String instruction;
         public final List<String> checks;
 
-        Style(String name, String instruction, String... checks) {
+        Style(String name, String icon, String summary, String instruction, String... checks) {
             this.name = name;
+            this.icon = icon;
+            this.summary = summary;
             this.instruction = instruction;
             this.checks = list(checks);
         }
@@ -48,9 +52,15 @@ public final class PromptOptimizer {
     );
 
     private static final List<Style> STYLES = list(
-        new Style("清晰具体", "用清楚、直接的语言定义任务，不添加与目标无关的步骤。", "删去重复要求，避免宽泛措辞", "需要上下文时用一句话补足"),
-        new Style("结构严谨", "先拆分任务，再明确输入、约束、验收标准和输出格式。", "步骤按实际执行顺序排列", "将可验证的标准写成清单"),
-        new Style("深度思考", "先核对问题和已知条件，再逐步分析；解释关键判断依据，并在结论前检查逻辑、边界与遗漏。", "对缺失信息先提出合理假设或追问", "标出结论的不确定性和适用范围")
+        new Style("清晰具体", "◉", "明确目标、对象、要求和交付物",
+            "围绕用户要完成的目标，明确任务对象、必要背景、具体要求和期望交付物；使用直接具体的表达，不添加不相关步骤。",
+            "保留用户给出的事实、语气、对象和限制", "信息不足时只补足完成任务必需的背景，避免编造细节"),
+        new Style("结构严谨", "≡", "拆分步骤、输入条件和验收标准",
+            "适用于多步骤或有先后依赖的任务。按执行顺序组织步骤，说明每步所需输入、约束、输出和可检查的完成标准。",
+            "将执行步骤与验收标准分开表达", "对有先后关系的工作明确依赖和交付节点"),
+        new Style("分析决策", "⇄", "比较选项、依据、利弊和取舍",
+            "仅当任务涉及评估、选择、比较或判断时，明确决策目标和标准，区分事实与假设，比较主要利弊、证据和风险，并说明推荐结论的适用条件。",
+            "没有选项比较或判断需求时，不额外引入决策分析", "结论指出关键依据与适用前提，不虚构证据")
     );
 
     @SafeVarargs
@@ -62,6 +72,15 @@ public final class PromptOptimizer {
 
     public static List<Scenario> getScenarios() { return SCENARIOS; }
     public static List<Style> getStyles() { return STYLES; }
+
+    /** Resolves current style names and aliases stored by older app versions. */
+    public static int styleIndexForName(String name) {
+        for (int i = 0; i < STYLES.size(); i++) if (STYLES.get(i).name.equals(name)) return i;
+        if ("拆解步骤".equals(name) || "执行落地".equals(name) || "教学讲解".equals(name)) return 1;
+        if ("深度思考".equals(name) || "方案比较".equals(name) || "批判审查".equals(name)) return 2;
+        // Other legacy directions keep the original task and use clear wording as the default.
+        return 0;
+    }
 
     public static OptimizedPrompt optimize(String rawInput, int scenarioIndex, int styleIndex) {
         if (rawInput == null || rawInput.trim().isEmpty()) {

@@ -130,7 +130,9 @@ public final class ApiCompatibilityTest {
         assertEquals(2, messages.length());
         assertEquals("system", messages.getJSONObject(0).getString("role"));
         assertTrue(messages.getJSONObject(0).getString("content").contains("编程开发"));
-        assertTrue(messages.getJSONObject(0).getString("content").contains("深度思考"));
+        assertTrue(messages.getJSONObject(0).getString("content").contains("分析决策"));
+        assertTrue(messages.getJSONObject(0).getString("content")
+            .contains("仅当任务涉及评估、选择、比较或判断时"));
         assertEquals("解释数组排序 🔢", messages.getJSONObject(1).getString("content"));
     }
 
@@ -563,7 +565,7 @@ public final class ApiCompatibilityTest {
 
     @Test public void preservesOriginalInputForAiAndLegacyLocalHistory() {
         String raw = "用 AI 分析我的产品评论";
-        OptimizedPrompt remote = new OptimizedPrompt("数据分析", "深度思考", "优美的提示词", 10L, raw);
+        OptimizedPrompt remote = new OptimizedPrompt("数据分析", "分析决策", "优美的提示词", 10L, raw);
         assertEquals(raw, remote.getOriginalInput());
         String local = PromptOptimizer.optimize(raw, 4, 2).getContent();
         assertEquals(raw, PromptOptimizer.extractOriginal(local));

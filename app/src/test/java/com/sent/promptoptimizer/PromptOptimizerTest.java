@@ -32,17 +32,37 @@ public final class PromptOptimizerTest {
         assertEquals("编程开发", result.getScenario());
         assertTrue(result.getContent().contains("资深软件工程师"));
         assertTrue(result.getContent().contains("可运行的代码"));
-        assertTrue(result.getContent().contains("验收标准"));
+        assertTrue(result.getContent().contains("可检查的完成标准"));
     }
 
     @Test
-    public void deepThinkingAddsReviewInstructions() {
-        OptimizedPrompt result = PromptOptimizer.optimize("比较两种储蓄方式", 4, 2);
+    public void analysisDecisionAddsComparisonOnlyWhenTaskNeedsJudgment() {
+        OptimizedPrompt decision = PromptOptimizer.optimize("比较租房和买房，帮我做选择", 4, 2);
+        assertEquals("数据分析", decision.getScenario());
+        assertEquals("分析决策", decision.getStyle());
+        assertTrue(decision.getContent().contains("仅当任务涉及评估、选择、比较或判断时"));
+        assertTrue(decision.getContent().contains("说明推荐结论的适用条件"));
 
-        assertEquals("数据分析", result.getScenario());
-        assertEquals("深度思考", result.getStyle());
-        assertTrue(result.getContent().contains("检查逻辑、边界与遗漏"));
-        assertTrue(result.getContent().contains("不确定性"));
+        OptimizedPrompt ordinary = PromptOptimizer.optimize("写一封周末活动邀请", 0, 2);
+        assertTrue(ordinary.getContent().contains("仅当任务涉及评估、选择、比较或判断时"));
+    }
+
+    @Test
+    public void stylesOfferThreeDistinctFocusedDirections() {
+        List<PromptOptimizer.Style> styles = PromptOptimizer.getStyles();
+        assertEquals(3, styles.size());
+        String[] expectedNames = {"清晰具体", "结构严谨", "分析决策"};
+        java.util.Set<String> summaries = new java.util.HashSet<>();
+        java.util.Set<String> instructions = new java.util.HashSet<>();
+        for (int i = 0; i < expectedNames.length; i++) {
+            assertEquals(expectedNames[i], styles.get(i).name);
+            assertTrue("Each direction needs a user-facing summary", !styles.get(i).summary.trim().isEmpty());
+            assertTrue("Each direction needs concrete instructions", styles.get(i).instruction.length() > 20);
+            summaries.add(styles.get(i).summary);
+            instructions.add(styles.get(i).instruction);
+        }
+        assertEquals(3, summaries.size());
+        assertEquals(3, instructions.size());
     }
 
     @Test

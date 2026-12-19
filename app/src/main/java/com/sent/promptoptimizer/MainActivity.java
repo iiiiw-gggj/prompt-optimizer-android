@@ -65,6 +65,7 @@ public final class MainActivity extends Activity {
     private LinearLayout resultCard;
     private LinearLayout scrollContent;
     private LinearLayout styleCards;
+    private final List<LinearLayout> styleOptionCards = new ArrayList<>();
     private ScrollView pageScroll;
     private HistoryRepository history;
     private ApiConfigStore apiConfig;
@@ -291,42 +292,55 @@ public final class MainActivity extends Activity {
     }
 
     private void buildStyles() {
-        addSectionTitle("03", "优化方向", "选择你想要的效果");
+        addSectionTitle("03", "优化方向", "选最符合任务目标的一种方式");
         LinearLayout cards = row();
         styleCards = cards;
+        styleOptionCards.clear();
         List<PromptOptimizer.Style> styles = PromptOptimizer.getStyles();
         for (int i = 0; i < styles.size(); i++) {
             final int index = i;
             PromptOptimizer.Style style = styles.get(i);
             LinearLayout card = column();
-            card.setPadding(dp(11), dp(12), dp(9), dp(11));
-            card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setBackground(rounded(i == selectedStyle ? SURFACE_ALT : SURFACE, 15,
-                i == selectedStyle ? LIME : LINE, i == selectedStyle ? 1 : 1));
-            TextView icon = text(i == 0 ? "◉" : i == 1 ? "≡" : "✦", 13,
-                i == selectedStyle ? LIME : MUTED);
-            TextView title = text(style.name, 12, i == selectedStyle ? TEXT : MUTED);
-            title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-            TextView desc = text(i == 0 ? "简洁易读" : i == 1 ? "条理分明" : "周全推演", 10, QUIET);
-            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(-2, -2);
-            iconLp.bottomMargin = dp(6);
+            card.setMinimumHeight(dp(110));
+            card.setGravity(Gravity.TOP);
+            card.setPadding(dp(10), dp(11), dp(9), dp(9));
+
+            TextView icon = text(style.icon, 14, index == selectedStyle ? LIME : MUTED);
+            icon.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(25), dp(24));
+            iconLp.bottomMargin = dp(5);
             card.addView(icon, iconLp);
-            LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(-2, -2);
-            titleLp.bottomMargin = dp(3);
-            card.addView(title, titleLp);
-            card.addView(desc, new LinearLayout.LayoutParams(-2, -2));
+
+            TextView title = text(style.name, 11, index == selectedStyle ? TEXT : MUTED);
+            title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            title.setMaxLines(1);
+            card.addView(title);
+
+            TextView desc = text(style.summary, 9, QUIET);
+            desc.setMaxLines(3);
+            desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            desc.setLineSpacing(dp(2), 1f);
+            LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(-1, -2);
+            descLp.topMargin = dp(5);
+            card.addView(desc, descLp);
+
+            card.setTag(new TextView[]{icon, title});
+            card.setContentDescription("优化方向：" + style.name + "。" + style.summary);
+            card.setBackground(rounded(index == selectedStyle ? SURFACE_ALT : SURFACE, 13,
+                index == selectedStyle ? LIME : LINE, 1));
             card.setClickable(true);
             card.setFocusable(true);
-            card.setForeground(rippleOverlay(15));
+            card.setForeground(rippleOverlay(13));
             card.setOnClickListener(v -> {
                 selectedStyle = index;
-                refreshStyleCards(cards);
+                refreshStyleCards();
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(86), 1);
-            lp.rightMargin = dp(i < styles.size() - 1 ? 8 : 0);
-            cards.addView(card, lp);
+            styleOptionCards.add(card);
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(0, -2, 1);
+            if (i < styles.size() - 1) cardLp.rightMargin = dp(5);
+            cards.addView(card, cardLp);
         }
-        scrollContent.addView(cards, params(-1, 86, 0, 12, 0, 23));
+        scrollContent.addView(cards, params(-1, -2, 0, 12, 0, 23));
     }
 
     private void buildOptimizeAction() {
@@ -469,18 +483,21 @@ public final class MainActivity extends Activity {
         return view;
     }
 
-    private void refreshStyleCards(LinearLayout cards) {
-        for (int i = 0; i < cards.getChildCount(); i++) {
-            LinearLayout card = (LinearLayout) cards.getChildAt(i);
+    private void refreshStyleCards() {
+        for (int i = 0; i < styleOptionCards.size(); i++) {
+            LinearLayout card = styleOptionCards.get(i);
             boolean selected = i == selectedStyle;
-            card.setBackground(rounded(selected ? SURFACE_ALT : SURFACE, 15, selected ? LIME : LINE, 1));
-            TextView icon = (TextView) card.getChildAt(0);
-            TextView title = (TextView) card.getChildAt(1);
-            icon.setTextColor(selected ? LIME : MUTED);
-            title.setTextColor(selected ? TEXT : MUTED);
+            card.setBackground(rounded(selected ? SURFACE_ALT : SURFACE, 13,
+                selected ? LIME : LINE, 1));
+            Object tag = card.getTag();
+            if (tag instanceof TextView[]) {
+                TextView[] labels = (TextView[]) tag;
+                labels[0].setTextColor(selected ? LIME : MUTED);
+                labels[1].setTextColor(selected ? TEXT : MUTED);
+            }
             if (selected) {
-                card.setScaleX(0.97f);
-                card.setScaleY(0.97f);
+                card.setScaleX(0.98f);
+                card.setScaleY(0.98f);
                 card.animate().scaleX(1f).scaleY(1f).setDuration(170).start();
             }
         }
@@ -856,9 +873,7 @@ public final class MainActivity extends Activity {
     }
 
     private int findStyle(String name) {
-        List<PromptOptimizer.Style> all = PromptOptimizer.getStyles();
-        for (int i = 0; i < all.size(); i++) if (all.get(i).name.equals(name)) return i;
-        return 0;
+        return PromptOptimizer.styleIndexForName(name);
     }
 
     private void updateScenarioViews() {
@@ -866,7 +881,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateStyleViews() {
-        if (styleCards != null) refreshStyleCards(styleCards);
+        if (styleCards != null) refreshStyleCards();
     }
 
     private void showDialog(String title, String subtitle, View content, String positive, Runnable action) {
@@ -1037,7 +1052,7 @@ public final class MainActivity extends Activity {
         int scrollY = Math.max(0, state.getInt(STATE_SCROLL_Y, 0));
         pageScroll.post(() -> pageScroll.scrollTo(0, scrollY));
         refreshScenarioChips();
-        refreshStyleCards(styleCards);
+        refreshStyleCards();
     }
 
     private static int validIndex(int index, int count) {

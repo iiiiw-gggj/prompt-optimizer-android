@@ -791,7 +791,7 @@ public final class OpenAiCompatibleClient {
         return "你是一位专业的提示词工程师。请将用户提供的原始想法改写成一条高质量、清楚具体、可直接交给 AI 执行的中文提示词。"
             + "\n\n选择场景：" + scenario.name
             + "\n适合的角色：" + scenario.role
-            + "\n选择的优化方式：" + style.name + "。" + style.instruction
+            + "\n选择的优化方式：" + style.name + "（" + style.summary + "）。" + style.instruction
             + "\n建议输出格式：" + scenario.format
             + "\n需要遵循的完成标准：" + joinChecks(scenario.checks, style.checks)
             + "\n保留用户原意，适度补足任务目标、背景、步骤、约束和验收标准。"
