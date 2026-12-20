@@ -193,7 +193,10 @@ public final class ApiSettingsActivity extends Activity {
         divider.setBackgroundColor(LINE);
         root.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
         testButton = action("连接测试", false);
-        testButton.setOnClickListener(v -> testApi());
+        testButton.setOnClickListener(v -> {
+            if (requestInProgress) cancelActiveRequest();
+            else testApi();
+        });
         saveButton = action("保存并启用 AI   ↗", true);
         saveButton.setOnClickListener(v -> saveAndEnable());
         footer.addView(testButton, new LinearLayout.LayoutParams(-1, dp(47)));
@@ -654,7 +657,10 @@ public final class ApiSettingsActivity extends Activity {
         fetchButton.setBackground(ripple(SURFACE_ALT, 13, LINE, 1));
         fetchButton.setClickable(true);
         fetchButton.setFocusable(true);
-        fetchButton.setOnClickListener(v -> fetchModels());
+        fetchButton.setOnClickListener(v -> {
+            if (requestInProgress) cancelActiveRequest();
+            else fetchModels();
+        });
         LinearLayout.LayoutParams fetchLp = new LinearLayout.LayoutParams(dp(112), dp(48));
         fetchLp.leftMargin = dp(7);
         modelRow.addView(fetchButton, fetchLp);
@@ -853,9 +859,10 @@ public final class ApiSettingsActivity extends Activity {
                 String answer = OpenAiCompatibleClient.generate(profile, token,
                     "请用一个字回复：好", PromptOptimizer.getScenario(0), PromptOptimizer.getStyle(0), call);
                 mainHandler.post(() -> {
-                    if (isFinishing() || isDestroyed() || call.isCancelled()) return;
-                    activeCall = null;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (activeCall == call) activeCall = null;
                     setBusy(false, null);
+                    if (call.isCancelled()) return;
                     new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                         .setTitle("连接成功  ·  " + shortProtocol(profile))
                         .setMessage("服务已使用「" + profile.getModel() + "」返回有效内容。\n\n模型响应：\n"
@@ -866,9 +873,10 @@ public final class ApiSettingsActivity extends Activity {
                 });
             } catch (Exception exception) {
                 mainHandler.post(() -> {
-                    if (isFinishing() || isDestroyed() || call.isCancelled()) return;
-                    activeCall = null;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (activeCall == call) activeCall = null;
                     setBusy(false, null);
+                    if (call.isCancelled()) return;
                     error(exception.getMessage() == null ? "连接失败，请检查网络和 API 配置。" : exception.getMessage());
                 });
             }
@@ -896,17 +904,19 @@ public final class ApiSettingsActivity extends Activity {
             try {
                 List<String> models = OpenAiCompatibleClient.fetchModels(profile, token, call);
                 mainHandler.post(() -> {
-                    if (isFinishing() || isDestroyed() || call.isCancelled()) return;
-                    activeCall = null;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (activeCall == call) activeCall = null;
                     setBusy(false, null);
+                    if (call.isCancelled()) return;
                     Toast.makeText(this, "读取到 " + models.size() + " 个模型", Toast.LENGTH_SHORT).show();
                     showModelCatalog(models);
                 });
             } catch (Exception exception) {
                 mainHandler.post(() -> {
-                    if (isFinishing() || isDestroyed() || call.isCancelled()) return;
-                    activeCall = null;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (activeCall == call) activeCall = null;
                     setBusy(false, null);
+                    if (call.isCancelled()) return;
                     error(exception.getMessage() == null ? "读取模型目录失败，请检查地址和密钥。" : exception.getMessage());
                 });
             }
@@ -1025,6 +1035,19 @@ public final class ApiSettingsActivity extends Activity {
         Toast.makeText(this, "已保存并启用，可在配置列表中继续切换或编辑", Toast.LENGTH_SHORT).show();
     }
 
+    private void cancelActiveRequest() {
+        if (activeCall == null) return;
+        activeCall.cancel();
+        if (testButton != null) {
+            testButton.setEnabled(false);
+            testButton.setText("正在取消…");
+        }
+        if (fetchButton != null) {
+            fetchButton.setEnabled(false);
+            fetchButton.setText("正在取消…");
+        }
+    }
+
     private void setBusy(boolean busy, String message) {
         requestInProgress = busy;
         providerField.setEnabled(!busy);
@@ -1042,13 +1065,15 @@ public final class ApiSettingsActivity extends Activity {
         newProfileButton.setEnabled(!busy);
         if (deleteProfileButton != null) deleteProfileButton.setEnabled(!busy && isPersistedProfile(editingProfileId));
         if (clearSavedKey != null) clearSavedKey.setEnabled(!busy);
-        testButton.setEnabled(!busy);
+        testButton.setEnabled(true);
         saveButton.setEnabled(!busy);
-        fetchButton.setEnabled(!busy);
-        fetchButton.setText(busy && message != null && message.contains("获取") ? "◌  正在读取" : "⌕  获取模型");
+        fetchButton.setEnabled(true);
+        fetchButton.setText(busy ? "× 取消请求" : "⌕  获取模型");
         fetchButton.setTextColor(busy ? MUTED : LIME);
-        testButton.setText(busy ? message : "连接测试");
-        testButton.setTextColor(busy ? MUTED : TEXT);
+        testButton.setText(busy ? "×  取消请求" : "连接测试");
+        testButton.setTextColor(busy ? LIME : TEXT);
+        testButton.setContentDescription(busy ? "取消当前请求" : "连接测试");
+        fetchButton.setContentDescription(busy ? "取消当前请求" : "获取模型");
         saveButton.setAlpha(busy ? 0.55f : 1f);
     }
 
@@ -1058,14 +1083,14 @@ public final class ApiSettingsActivity extends Activity {
     }
 
     private void playEntrance(LinearLayout content) {
-        content.setAlpha(0f);
-        content.setTranslationY(dp(12));
-        content.animate().alpha(1f).translationY(0f).setDuration(380).start();
+        content.setAlpha(1f);
+        content.setTranslationY(0f);
         for (int i = 0; i < content.getChildCount(); i++) {
             View child = content.getChildAt(i);
             child.setAlpha(0f);
-            child.setTranslationY(dp(9));
-            child.animate().alpha(1f).translationY(0f).setStartDelay(45L * i).setDuration(260).start();
+            child.setTranslationY(dp(5));
+            child.animate().alpha(1f).translationY(0f)
+                .setStartDelay(Math.min(20L * i, 120L)).setDuration(180).start();
         }
     }
 

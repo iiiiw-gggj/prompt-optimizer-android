@@ -57,6 +57,7 @@ public final class MainActivity extends Activity {
 
     private EditText input;
     private TextView counter;
+    private TextView clearInputButton;
     private TextView optimizeButton;
     private TextView copyButton;
     private TextView resultText;
@@ -127,14 +128,14 @@ public final class MainActivity extends Activity {
     }
 
     private void playMainEntrance() {
-        scrollContent.setAlpha(0f);
-        scrollContent.setTranslationY(dp(10));
-        scrollContent.animate().alpha(1f).translationY(0f).setDuration(320).start();
+        scrollContent.setAlpha(1f);
+        scrollContent.setTranslationY(0f);
         for (int i = 0; i < scrollContent.getChildCount(); i++) {
             View child = scrollContent.getChildAt(i);
             child.setAlpha(0f);
-            child.setTranslationY(dp(7));
-            child.animate().alpha(1f).translationY(0f).setStartDelay(28L * i).setDuration(230).start();
+            child.setTranslationY(dp(5));
+            child.animate().alpha(1f).translationY(0f)
+                .setStartDelay(Math.min(18L * i, 110L)).setDuration(180).start();
         }
     }
 
@@ -204,6 +205,18 @@ public final class MainActivity extends Activity {
         top.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         counter = text("0 / " + PromptOptimizer.MAX_INPUT_LENGTH, 10, QUIET);
         top.addView(counter);
+        clearInputButton = text("清空", 10, MUTED);
+        clearInputButton.setGravity(Gravity.CENTER);
+        clearInputButton.setPadding(dp(8), dp(5), dp(2), dp(5));
+        clearInputButton.setVisibility(View.INVISIBLE);
+        clearInputButton.setContentDescription("清空输入");
+        clearInputButton.setOnClickListener(v -> {
+            input.setText("");
+            input.requestFocus();
+            InputMethodManager manager = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (manager != null) manager.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+        });
+        top.addView(clearInputButton);
         scrollContent.addView(top, params(-1, -2, 0, 0, 0, 11));
 
         LinearLayout editorCard = column();
@@ -243,8 +256,18 @@ public final class MainActivity extends Activity {
                 int length = PromptText.codePointCount(s);
                 counter.setText(length + " / " + PromptOptimizer.MAX_INPUT_LENGTH);
                 counter.setTextColor(length >= PromptOptimizer.MAX_INPUT_LENGTH - 100 ? LIME : QUIET);
+                if (clearInputButton != null) {
+                    clearInputButton.setVisibility(length == 0 ? View.INVISIBLE : View.VISIBLE);
+                }
             }
             @Override public void afterTextChanged(Editable s) {}
+        });
+        input.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                optimize();
+                return true;
+            }
+            return false;
         });
     }
 
@@ -504,7 +527,13 @@ public final class MainActivity extends Activity {
     }
 
     private void optimize() {
-        if (activeApiCall != null) return;
+        if (activeApiCall != null) {
+            activeApiCall.cancel();
+            optimizeButton.setEnabled(false);
+            optimizeButton.setText("◌  正在取消…");
+            optimizeButton.setTextColor(MUTED);
+            return;
+        }
         String raw = input.getText() == null ? "" : input.getText().toString();
         if (raw.trim().isEmpty()) {
             input.setError("写下你想完成的事情");
@@ -573,6 +602,7 @@ public final class MainActivity extends Activity {
                     if (isFinishing() || isDestroyed()) return;
                     activeApiCall = null;
                     setOptimizing(false);
+                    if (call.isCancelled()) return;
                     showResult(result, "在线 · " + profile.getModel());
                 });
             } catch (Exception exception) {
@@ -629,9 +659,18 @@ public final class MainActivity extends Activity {
     }
 
     private void setOptimizing(boolean busy) {
-        optimizeButton.setEnabled(!busy);
-        optimizeButton.setText(busy ? "◌  AI 正在思考…" : "✦  优化提示词   →");
-        optimizeButton.setTextColor(busy ? MUTED : BG);
+        optimizeButton.setEnabled(true);
+        optimizeButton.setText(busy ? "×  取消本次请求" : "✦  优化提示词   →");
+        optimizeButton.setTextColor(busy ? LIME : BG);
+        optimizeButton.setAlpha(busy ? 0.92f : 1f);
+        optimizeButton.setContentDescription(busy ? "取消本次请求" : "优化提示词");
+        if (privacyNotice != null) {
+            privacyNotice.setText(busy
+                ? "◌   正在生成，点击按钮可随时取消"
+                : (apiConfig.isOnlineEnabled()
+                    ? "↗  当前模型：" + apiConfig.readProfile().getModel()
+                    : "✳   离线处理，内容仅保存在此设备"));
+        }
     }
 
     private void showModelModeOptions() {

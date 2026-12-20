@@ -1,4 +1,4 @@
-# 提示词优化器 2.3.1
+# 提示词优化器 2.3.2
 
 一款原生 Android 提示词优化 App。保留离线模板，在线支持多份独立模型配置。连接协议支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 与 Google Gemini GenerateContent；可从服务商模型目录选择模型。
 
@@ -106,17 +106,19 @@ adb reverse tcp:18765 tcp:18765
 adb shell am instrument -w -r com.sent.promptoptimizer.test/com.sent.promptoptimizer.FeatureSmokeInstrumentation
 ```
 
-设备验证成功输出包含 `passed=62`、`PASS: 62 device checks` 和 `INSTRUMENTATION_CODE: -1`。Mock 测试覆盖协议实现；真实商业模型账户和服务商额度未参与验证。
+设备验证成功输出包含 `passed=65`、`PASS: 65 device checks` 和 `INSTRUMENTATION_CODE: -1`。Mock 测试覆盖协议实现；真实商业模型账户和服务商额度未参与验证。
 
 本仓库发布源码和构建说明；API Key 在 App 中填写。设备密钥、`local.properties`、构建缓存、APK 与本地联调材料由 `.gitignore` 排除。
 
-## 2.3.1 更新
+## 2.3.2 更新
 
 - 根据使用反馈，将优化方向聚焦为三种：清晰具体（目标与交付物）、结构严谨（步骤与验收）、分析决策（比较与判断）。
 - 「分析决策」只在任务确实需要评估、选择、比较或判断时启用，不再让“深度思考”泛化到所有请求。
 - 首页使用三张并列卡片，每项有简明适用说明；在线与离线两条生成路径共享相同方向规则。
+- 首页输入区支持一键清空，键盘完成键可直接开始优化；在线生成可通过主按钮随时取消。
+- 连接测试和模型目录读取都提供可见的取消动作，取消后会立即恢复设置页控件；页面入场动画缩短，减少打开时的等待感。
 - 兼容旧版历史标签：步骤、教学、执行类映射到结构严谨；决策、审查、深度思考映射到分析决策；创意/专业类保持清晰具体。
-- 本地验证：64 项单元测试通过；Android 14 Pixel 8 完成 62 项设备检查；Debug/Release 构建及 Lint 通过。
+- 本地验证：64 项单元测试通过；Android 14 Pixel 8 完成 65 项设备检查；Debug 构建及 Lint 通过。
 
 ## 2.3.0 更新
 
@@ -137,5 +139,5 @@ adb shell am instrument -w -r com.sent.promptoptimizer.test/com.sent.promptoptim
 
 - Windows 11、OpenJDK 17、Gradle 8.5 Wrapper、Android Gradle Plugin 8.3.2。
 - compile/target SDK 34；最低 Android 8.0（API 26）。
-- 应用 ID：`com.sent.promptoptimizer`；版本：`2.3.1`。
+- 应用 ID：`com.sent.promptoptimizer`；版本：`2.3.2`。
 - 只申请 `INTERNET` 与 `ACCESS_NETWORK_STATE`；不读取设备存储或联系人。

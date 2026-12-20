@@ -132,7 +132,7 @@ public final class FeatureSmokeInstrumentation extends Instrumentation {
                 names[i] + ": authenticated model catalogue over emulator HTTP");
             String answer = OpenAiCompatibleClient.generate(saved, config.readKey(), "设备端四协议测试 ✨",
                 PromptOptimizer.getScenario(0), PromptOptimizer.getStyle(0));
-            require(answer.contains("Mock AI 2.3.1") && answer.contains("设备端四协议测试 ✨"),
+            require(answer.contains("Mock AI 2.3.2") && answer.contains("设备端四协议测试 ✨"),
                 names[i] + ": UTF-8 SSE generation over emulator HTTP");
         }
         main(() -> invoke(settings, "testApi"));
@@ -214,6 +214,16 @@ public final class FeatureSmokeInstrumentation extends Instrumentation {
         List<LinearLayout> styleCards = (List<LinearLayout>) getField(initialActivity, "styleOptionCards");
         String[] expectedStyles = {"清晰具体", "结构严谨", "分析决策"};
         require(styleCards.size() == expectedStyles.length, "Home renders all three optimization directions");
+        main(() -> {
+            EditText draftInput = (EditText) getField(initialActivity, "input");
+            TextView clearInput = (TextView) getField(initialActivity, "clearInputButton");
+            draftInput.setText("快速清空测试");
+            require(clearInput.getVisibility() == View.VISIBLE, "Clear action appears when the input has content");
+            require(clearInput.performClick() && draftInput.length() == 0,
+                "Clear action removes the draft without leaving the editor");
+            require(clearInput.getVisibility() == View.INVISIBLE, "Clear action hides after the input is empty");
+        });
+        waitForIdleSync();
         for (int i = 0; i < expectedStyles.length; i++) {
             final int index = i;
             final LinearLayout card = styleCards.get(i);
